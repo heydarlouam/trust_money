@@ -37,6 +37,12 @@ dependencies:
 
   # Supabase for backend
   supabase_flutter: ^2.5.0
+  http: ^1.6.0
+  trading_chart_flutter: ^0.1.0
+  web_socket_channel: ^3.0.3
+  signalr_netcore: ^1.4.4
+  pipsend_charts: ^1.7.1
+  swm_chart: ^0.14.0
 
 dev_dependencies:
   flutter_test:
