@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:pipsend_charts/pipsend_charts.dart';
+import 'package:swm_chart/swm_chart.dart';
+
+void main() => runApp(const DemoApp());
 
 // ============================================================
-// 1. مدل دارایی
+// 1. Assets and shared selection
 // ============================================================
 class Asset {
   final String symbol;
@@ -40,13 +43,6 @@ const List<Asset> kAssets = [
     color: Color(0xFFB0BEC5),
   ),
   Asset(
-    symbol: 'XPTUSD',
-    displayName: 'پلاتین',
-    shortName: 'XPT',
-    icon: Icons.workspace_premium,
-    color: Color(0xFF90CAF9),
-  ),
-  Asset(
     symbol: 'BTCUSD',
     displayName: 'بیت‌کوین',
     shortName: 'BTC',
@@ -59,13 +55,6 @@ const List<Asset> kAssets = [
     shortName: 'ETH',
     icon: Icons.diamond,
     color: Color(0xFF627EEA),
-  ),
-  Asset(
-    symbol: 'SOLUSD',
-    displayName: 'سولانا',
-    shortName: 'SOL',
-    icon: Icons.bolt,
-    color: Color(0xFF9945FF),
   ),
   Asset(
     symbol: 'EURUSD',
@@ -81,68 +70,87 @@ const List<Asset> kAssets = [
     icon: Icons.currency_pound,
     color: Color(0xFF388E3C),
   ),
-  Asset(
-    symbol: 'US30',
-    displayName: 'داوجونز',
-    shortName: 'US30',
-    icon: Icons.business,
-    color: Color(0xFF0288D1),
-  ),
 ];
 
+class AssetSelection extends ChangeNotifier {
+  Asset _asset = kAssets.first;
+  Asset get asset => _asset;
+  void select(Asset asset) {
+    if (asset.symbol == _asset.symbol) return;
+    _asset = asset;
+    notifyListeners();
+  }
+}
+
+final AssetSelection selection = AssetSelection();
+
+int pricePrecision(String symbol) => switch (symbol) {
+  'EURUSD' || 'GBPUSD' => 5,
+  _ => 2,
+};
+
+PriceFormat priceFormatFor(String symbol) {
+  final p = pricePrecision(symbol);
+  return PriceFormat.price(precision: p, minMove: 1 / math.pow(10, p));
+}
+
 // ============================================================
-// 2. سرویس Biquote (REST)
+// 2. Biquote service
 // ============================================================
+class MarketData {
+  const MarketData(this.bars, this.volumes);
+  final List<CandlestickData> bars;
+  final List<double> volumes;
+  bool get hasVolume => volumes.any((v) => v > 0);
+  static const empty = MarketData([], []);
+}
+
 class BiquoteService {
   static const String _baseUrl = 'https://biquote.io/api';
 
-  /// دریافت کندل‌های تاریخی
-  static Future<List<CandleData>> fetchCandles({
+  static Future<MarketData> fetchCandles({
     required String symbol,
     required String interval,
     int limit = 500,
   }) async {
     final url = '$_baseUrl/$symbol/ohlc?interval=$interval&limit=$limit';
-    debugPrint('[API] درخواست: $url');
-
+    debugPrint('[API] request: $url');
     try {
       final res = await http
           .get(Uri.parse(url))
           .timeout(const Duration(seconds: 15));
-
-      debugPrint('[API] status=${res.statusCode}');
-
-      if (res.statusCode != 200) return [];
-
+      if (res.statusCode != 200) return MarketData.empty;
       final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final bars = data['bars'] as List<dynamic>?;
-      if (bars == null || bars.isEmpty) return [];
-
-      final List<CandleData> candles = [];
+      final bars = data['bars'] as List<dynamic>? ?? [];
+      final byTime = <int, (CandlestickData, double)>{};
       for (final bar in bars) {
         final b = bar as Map<String, dynamic>;
-        final openTime = DateTime.parse(b['openTime'] as String);
-        candles.add(
-          CandleData(
-            timestamp: openTime.millisecondsSinceEpoch,
+        final t =
+            DateTime.parse(b['openTime'] as String).millisecondsSinceEpoch ~/
+            1000;
+        final v = b['volume'] ?? b['tickVolume'] ?? b['vol'] ?? b['v'];
+        byTime[t] = (
+          CandlestickData(
+            time: t,
             open: (b['open'] as num).toDouble(),
             high: (b['high'] as num).toDouble(),
             low: (b['low'] as num).toDouble(),
             close: (b['close'] as num).toDouble(),
-            volume: 0,
           ),
+          v is num ? v.toDouble() : 0.0,
         );
       }
-
-      candles.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-      return candles;
+      final times = byTime.keys.toList()..sort();
+      return MarketData(
+        [for (final t in times) byTime[t]!.$1],
+        [for (final t in times) byTime[t]!.$2],
+      );
     } catch (e) {
-      debugPrint('[API] خطا: $e');
-      return [];
+      debugPrint('[API] error: $e');
+      return MarketData.empty;
     }
   }
 
-  /// دریافت قیمت لحظه‌ای (mid)
   static Future<double?> fetchLatestPrice(String symbol) async {
     try {
       final res = await http
@@ -154,190 +162,736 @@ class BiquoteService {
           (data['last'] as num?)?.toDouble() ??
           (data['price'] as num?)?.toDouble();
     } catch (e) {
-      debugPrint('[POLL] خطا: $e');
       return null;
     }
   }
 }
 
-// ============================================================
-// 3. صفحه انتخاب دارایی
-// ============================================================
-class AssetSelectionPage extends StatefulWidget {
-  const AssetSelectionPage({super.key});
+const Map<String, int> kIntervalSeconds = {
+  '1m': 60,
+  '5m': 300,
+  '15m': 900,
+  '30m': 1800,
+  '1h': 3600,
+  '4h': 14400,
+  '1D': 86400,
+};
 
-  @override
-  State<AssetSelectionPage> createState() => _AssetSelectionPageState();
+CandlestickData? mergeTick(
+  CandlestickData last,
+  double price,
+  String interval,
+) {
+  final lastTime = last.time.toInt();
+  final tf = kIntervalSeconds[interval] ?? 0;
+  final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+  final steps = tf == 0 ? 0 : math.max(0, (now - lastTime) ~/ tf);
+  if (steps == 0) {
+    return CandlestickData(
+      time: lastTime,
+      open: last.open,
+      high: math.max(last.high, price),
+      low: math.min(last.low, price),
+      close: price,
+    );
+  }
+  return CandlestickData(
+    time: lastTime + steps * tf,
+    open: last.close,
+    high: math.max(last.close, price),
+    low: math.min(last.close, price),
+    close: price,
+  );
 }
 
-class _AssetSelectionPageState extends State<AssetSelectionPage> {
-  final Map<String, double> _latestPrices = {};
-  final Map<String, double> _prevPrices = {};
-  final Map<String, Timer> _pollTimers = {};
-
+// ============================================================
+// 3. App
+// ============================================================
+class DemoApp extends StatelessWidget {
+  const DemoApp({super.key});
   @override
-  void initState() {
-    super.initState();
-    for (final asset in kAssets) {
-      _startPollingForAsset(asset);
-    }
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Stock World Monitor Charts',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+      darkTheme: ThemeData(
+        colorSchemeSeed: Colors.teal,
+        brightness: Brightness.dark,
+        useMaterial3: true,
+      ),
+      home: const HomeScreen(),
+    );
   }
+}
 
-  void _startPollingForAsset(Asset asset) {
-    // دریافت اولیه
-    BiquoteService.fetchLatestPrice(asset.symbol).then((price) {
-      if (price != null && mounted) {
-        setState(() => _latestPrices[asset.symbol] = price);
-      }
-    });
-
-    // نظرسنجی هر ۱۰ ثانیه
-    _pollTimers[asset.symbol] = Timer.periodic(const Duration(seconds: 10), (
-      _,
-    ) async {
-      final price = await BiquoteService.fetchLatestPrice(asset.symbol);
-      if (price != null && mounted) {
-        setState(() {
-          final prev = _latestPrices[asset.symbol];
-          if (prev != null) _prevPrices[asset.symbol] = prev;
-          _latestPrices[asset.symbol] = price;
-        });
-      }
-    });
-  }
-
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
   @override
-  void dispose() {
-    for (final timer in _pollTimers.values) {
-      timer.cancel();
-    }
-    super.dispose();
-  }
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tab = 0;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF12121A),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E2E),
-        foregroundColor: Colors.white,
-        title: const Text('انتخاب دارایی'),
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          const TradingScreen(),
+          const Scaffold(body: SafeArea(child: ProScreen())),
+          Scaffold(
+            appBar: AppBar(title: const Text('Yield curve')),
+            body: const SafeArea(child: YieldCurveScreen()),
+          ),
+          Scaffold(
+            appBar: AppBar(title: const Text('Options chain')),
+            body: const SafeArea(child: OptionsChainScreen()),
+          ),
+          Scaffold(
+            appBar: AppBar(
+              title: ListenableBuilder(
+                listenable: selection,
+                builder: (_, __) =>
+                    Text('Pro tools · ${selection.asset.symbol}'),
+              ),
+            ),
+            body: const SafeArea(child: ToolsScreen()),
+          ),
+          Scaffold(
+            appBar: AppBar(title: const Text('Watchlist')),
+            body: const SafeArea(child: WatchlistScreen()),
+          ),
+        ],
       ),
-      body: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: kAssets.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (context, index) {
-          final asset = kAssets[index];
-          return _AssetListTile(
-            asset: asset,
-            latestPrice: _latestPrices[asset.symbol],
-            prevPrice: _prevPrices[asset.symbol],
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => ChartPage(asset: asset)),
-              );
-            },
-          );
-        },
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.candlestick_chart),
+            label: 'Trading',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_customize),
+            label: 'Pro',
+          ),
+          NavigationDestination(icon: Icon(Icons.show_chart), label: 'Yields'),
+          NavigationDestination(
+            icon: Icon(Icons.stacked_bar_chart),
+            label: 'Options',
+          ),
+          NavigationDestination(icon: Icon(Icons.draw), label: 'Tools'),
+          NavigationDestination(
+            icon: Icon(Icons.donut_large),
+            label: 'Watchlist',
+          ),
+        ],
       ),
     );
   }
 }
 
-// ============================================================
-// 4. ردیف دارایی (لیست)
-// ============================================================
-class _AssetListTile extends StatelessWidget {
-  final Asset asset;
-  final VoidCallback onTap;
-  final double? latestPrice;
-  final double? prevPrice;
+List<double?> rsi(List<double> closes, [int period = 14]) {
+  final out = List<double?>.filled(closes.length, null);
+  if (closes.length <= period) return out;
+  var gain = 0.0, loss = 0.0;
+  for (var i = 1; i <= period; i++) {
+    final d = closes[i] - closes[i - 1];
+    if (d > 0)
+      gain += d;
+    else
+      loss -= d;
+  }
+  gain /= period;
+  loss /= period;
+  out[period] = loss == 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  for (var i = period + 1; i < closes.length; i++) {
+    final d = closes[i] - closes[i - 1];
+    gain = (gain * (period - 1) + math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + math.max(-d, 0)) / period;
+    out[i] = loss == 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  }
+  return out;
+}
 
-  const _AssetListTile({
-    required this.asset,
-    required this.onTap,
-    this.latestPrice,
-    this.prevPrice,
-  });
+List<double?> sma(List<double> closes, int period) {
+  final out = List<double?>.filled(closes.length, null);
+  var sum = 0.0;
+  for (var i = 0; i < closes.length; i++) {
+    sum += closes[i];
+    if (i >= period) sum -= closes[i - period];
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  return out;
+}
+
+// ============================================================
+// 4. Trading tab
+// ============================================================
+enum MainType { candles, bars, line, area, baseline }
+
+class TradingScreen extends StatefulWidget {
+  const TradingScreen({super.key});
+  @override
+  State<TradingScreen> createState() => _TradingScreenState();
+}
+
+class _TradingScreenState extends State<TradingScreen> {
+  static const _up = Color(0xFF26A69A);
+  static const _down = Color(0xFFEF5350);
+  static const _intervalLabel = '5m';
+
+  late final ChartController _chart;
+  late SeriesApi _main;
+  late final LineSeriesApi _sma;
+  late final HistogramSeriesApi _volume;
+  late final LineSeriesApi _rsi;
+  late SeriesMarkersPlugin _markers;
+
+  final List<CandlestickData> _bars = [];
+  final List<HistogramData> _volumes = [];
+  Timer? _timer;
+  bool _loading = true;
+  int _loadId = 0;
+  bool _loadingHistory = false;
+  bool _noMoreHistory = false;
+  MainType _type = MainType.candles;
+  PriceScaleMode _mode = PriceScaleMode.normal;
+  bool? _dark;
+
+  num? _hoveredTime;
+
+  @override
+  void initState() {
+    super.initState();
+    _chart = ChartController(
+      options: const ChartOptions(
+        timeScale: TimeScaleOptions(
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 5,
+          barSpacing: 8,
+        ),
+      ),
+    );
+    _main = _createMain(_type);
+    _sma = _chart.addLineSeries(
+      const LineSeriesOptions(
+        color: Color(0xFFFF9800),
+        lineWidth: 1,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        crosshairMarkerVisible: false,
+        title: 'SMA 20',
+      ),
+    );
+    _volume = _chart.addHistogramSeries(
+      const HistogramSeriesOptions(
+        priceScaleId: 'volume',
+        priceFormat: PriceFormat.volume(),
+        lastValueVisible: false,
+        priceLineVisible: false,
+      ),
+    );
+    _chart
+        .priceScale('volume')
+        .applyOptions(
+          const PriceScaleOptions(
+            scaleMargins: ScaleMargins(top: 0.8, bottom: 0),
+          ),
+        );
+    _rsi = _chart.addLineSeries(
+      LineSeriesOptions(
+        color: const Color(0xFF7E57C2),
+        lineWidth: 1.5,
+        priceLineVisible: false,
+        title: 'RSI 14',
+        autoscaleInfoProvider: (_) =>
+            const AutoscaleInfo(priceRange: PriceRange(0, 100)),
+      ),
+      1,
+    );
+    _chart.panes()[0].setStretchFactor(3);
+    _rsi.createPriceLine(
+      const PriceLineOptions(
+        price: 70,
+        color: Color(0x99EF5350),
+        lineStyle: LineStyle.dashed,
+      ),
+    );
+    _rsi.createPriceLine(
+      const PriceLineOptions(
+        price: 30,
+        color: Color(0x9926A69A),
+        lineStyle: LineStyle.dashed,
+      ),
+    );
+    _chart
+        .priceScale('right', 1)
+        .applyOptions(
+          const PriceScaleOptions(
+            scaleMargins: ScaleMargins(top: 0.1, bottom: 0.1),
+          ),
+        );
+    _chart.subscribeCrosshairMove(_onCrosshairMove);
+    _chart.timeScale().subscribeVisibleLogicalRangeChange(_onRangeChange);
+    selection.addListener(_onAssetChanged);
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) => _onTick());
+  }
+
+  SeriesApi _createMain(MainType type) {
+    final format = priceFormatFor(selection.asset.symbol);
+    final api = switch (type) {
+      MainType.candles => _chart.addCandlestickSeries(
+        CandlestickSeriesOptions(borderVisible: false, priceFormat: format),
+      ),
+      MainType.bars => _chart.addBarSeries(
+        BarSeriesOptions(priceFormat: format),
+      ),
+      MainType.line => _chart.addLineSeries(
+        LineSeriesOptions(
+          lineWidth: 2,
+          lineType: LineType.curved,
+          priceFormat: format,
+        ),
+      ),
+      MainType.area => _chart.addAreaSeries(
+        AreaSeriesOptions(
+          lineColor: const Color(0xFF2962FF),
+          topColor: const Color(0x662962FF),
+          bottomColor: const Color(0x002962FF),
+          lineWidth: 2,
+          lastPriceAnimation: LastPriceAnimationMode.continuous,
+          priceFormat: format,
+        ),
+      ),
+      MainType.baseline => _chart.addBaselineSeries(
+        BaselineSeriesOptions(lineWidth: 2, priceFormat: format),
+      ),
+    };
+    _markers = createSeriesMarkers(api);
+    return api;
+  }
+
+  SeriesData _mainItem(CandlestickData b) => switch (_type) {
+    MainType.candles => b,
+    MainType.bars => BarData(
+      time: b.time,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+    ),
+    MainType.line => LineData(time: b.time, value: b.close),
+    MainType.area => AreaData(time: b.time, value: b.close),
+    MainType.baseline => BaselineData(time: b.time, value: b.close),
+  };
+
+  void _setMainData() {
+    final api = _main;
+    final items = _bars.map(_mainItem).toList();
+    switch (api) {
+      case CandlestickSeriesApi s:
+        s.setData(items.cast());
+      case BarSeriesApi s:
+        s.setData(items.cast());
+      case LineSeriesApi s:
+        s.setData(items.cast());
+      case AreaSeriesApi s:
+        s.setData(items.cast());
+      case BaselineSeriesApi s:
+        s.setData(items.cast());
+    }
+  }
+
+  void _updateMain(CandlestickData bar) {
+    final item = _mainItem(bar);
+    switch (_main) {
+      case CandlestickSeriesApi s:
+        s.update(item as CandlestickData);
+      case BarSeriesApi s:
+        s.update(item as BarData);
+      case LineSeriesApi s:
+        s.update(item as LineData);
+      case AreaSeriesApi s:
+        s.update(item as AreaData);
+      case BaselineSeriesApi s:
+        s.update(item as BaselineData);
+    }
+  }
+
+  HistogramData _volumeFor(CandlestickData bar, double value) => HistogramData(
+    time: bar.time,
+    value: value,
+    color: (bar.isUp ? _up : _down).withValues(alpha: 0.5),
+  );
+
+  List<double> get _closes => _bars.map((b) => b.close).toList();
+
+  void _pushAll() {
+    _setMainData();
+    _volume.setData(_volumes);
+    _pushIndicators();
+    if (_type == MainType.baseline && _bars.isNotEmpty) {
+      final o = (_main as BaselineSeriesApi).options;
+      (_main as BaselineSeriesApi).applyOptions(
+        o.copyWith(baseValue: _bars[_bars.length ~/ 2].close),
+      );
+    }
+  }
+
+  void _pushIndicators() {
+    final closes = _closes;
+    final s = sma(closes, 20);
+    final r = rsi(closes);
+    _sma.setData([
+      for (var i = 0; i < _bars.length; i++)
+        if (s[i] != null) LineData(time: _bars[i].time, value: s[i]!),
+    ]);
+    _rsi.setData([
+      for (var i = 0; i < _bars.length; i++)
+        if (r[i] != null) LineData(time: _bars[i].time, value: r[i]!),
+    ]);
+    _markers.setMarkers(_rsiMarkers(r));
+  }
+
+  List<SeriesMarker> _rsiMarkers(List<double?> r) {
+    final markers = <SeriesMarker>[];
+    for (var i = 1; i < r.length; i++) {
+      final prev = r[i - 1], cur = r[i];
+      if (prev == null || cur == null) continue;
+      if (prev < 30 && cur >= 30) {
+        markers.add(
+          SeriesMarker(
+            time: _bars[i].time,
+            position: SeriesMarkerPosition.belowBar,
+            shape: SeriesMarkerShape.arrowUp,
+            color: _up,
+            text: 'Buy',
+          ),
+        );
+      } else if (prev > 70 && cur <= 70) {
+        markers.add(
+          SeriesMarker(
+            time: _bars[i].time,
+            position: SeriesMarkerPosition.aboveBar,
+            shape: SeriesMarkerShape.arrowDown,
+            color: _down,
+            text: 'Sell',
+          ),
+        );
+      }
+    }
+    return markers;
+  }
+
+  Future<void> _load() async {
+    final myId = ++_loadId;
+    setState(() => _loading = true);
+    final data = await BiquoteService.fetchCandles(
+      symbol: selection.asset.symbol,
+      interval: _intervalLabel,
+      limit: 500,
+    );
+    if (!mounted || myId != _loadId) return;
+    _bars
+      ..clear()
+      ..addAll(data.bars);
+    _volumes
+      ..clear()
+      ..addAll([
+        for (var i = 0; i < data.bars.length; i++)
+          _volumeFor(data.bars[i], data.volumes[i]),
+      ]);
+    _noMoreHistory = false;
+    _pushAll();
+    _chart.timeScale().scrollToRealTime();
+    setState(() => _loading = false);
+  }
+
+  void _onAssetChanged() {
+    _markers.detach();
+    _chart.removeSeries(_main);
+    _main = _createMain(_type);
+    _bars.clear();
+    _volumes.clear();
+    _sma.setData(const []);
+    _volume.setData(const []);
+    _rsi.setData(const []);
+    _hoveredTime = null;
+    _load();
+  }
+
+  Future<void> _onTick() async {
+    if (_loading || _bars.isEmpty) return;
+    final symbol = selection.asset.symbol;
+    final price = await BiquoteService.fetchLatestPrice(symbol);
+    if (price == null ||
+        !mounted ||
+        _loading ||
+        _bars.isEmpty ||
+        symbol != selection.asset.symbol)
+      return;
+    final last = _bars.last;
+    final bar = mergeTick(last, price, _intervalLabel);
+    if (bar == null) return;
+    final newBar = bar.time != last.time;
+    final HistogramData vol;
+    if (newBar) {
+      vol = _volumeFor(bar, 0);
+      _bars.add(bar);
+      _volumes.add(vol);
+    } else {
+      vol = _volumeFor(bar, _volumes.last.value);
+      _bars[_bars.length - 1] = bar;
+      _volumes[_volumes.length - 1] = vol;
+    }
+    _updateMain(bar);
+    _volume.update(vol);
+    final closes = _closes;
+    final s = sma(closes, 20).last;
+    final r = rsi(closes);
+    if (s != null) _sma.update(LineData(time: bar.time, value: s));
+    if (r.last != null) _rsi.update(LineData(time: bar.time, value: r.last!));
+    if (newBar) _markers.setMarkers(_rsiMarkers(r));
+    if (_hoveredTime == null) setState(() {});
+  }
+
+  void _onRangeChange(LogicalRange? range) {
+    if (range == null ||
+        _loadingHistory ||
+        _noMoreHistory ||
+        _loading ||
+        _bars.isEmpty)
+      return;
+    final info = _main.barsInLogicalRange(range);
+    if (info == null || info.barsBefore > 20) return;
+    if (_bars.length >= 5000) {
+      _noMoreHistory = true;
+      return;
+    }
+    _loadingHistory = true;
+    final myId = _loadId;
+    final symbol = selection.asset.symbol;
+    BiquoteService.fetchCandles(
+      symbol: symbol,
+      interval: _intervalLabel,
+      limit: math.min(_bars.length + 500, 5000),
+    ).then((data) {
+      _loadingHistory = false;
+      if (!mounted || myId != _loadId || _bars.isEmpty) return;
+      final firstTime = _bars.first.time;
+      final older = <int>[
+        for (var i = 0; i < data.bars.length; i++)
+          if (data.bars[i].time < firstTime) i,
+      ];
+      if (older.isEmpty) {
+        _noMoreHistory = true;
+        return;
+      }
+      _bars.insertAll(0, [for (final i in older) data.bars[i]]);
+      _volumes.insertAll(0, [
+        for (final i in older) _volumeFor(data.bars[i], data.volumes[i]),
+      ]);
+      _pushAll();
+    });
+  }
+
+  void _onCrosshairMove(ChartEventParams p) =>
+      setState(() => _hoveredTime = p.time);
+
+  void _switchType(MainType type) {
+    if (type == _type) return;
+    _markers.detach();
+    _chart.removeSeries(_main);
+    setState(() => _type = type);
+    _main = _createMain(type);
+    _pushAll();
+  }
+
+  void _switchMode(PriceScaleMode mode) {
+    setState(() => _mode = mode);
+    final scale = _chart.priceScale();
+    scale.applyOptions(scale.options.copyWith(mode: mode));
+  }
+
+  void _applyTheme(bool dark) {
+    final bg = dark ? const Color(0xFF131722) : Colors.white;
+    final text = dark ? const Color(0xFFD1D4DC) : const Color(0xFF191919);
+    final grid = dark ? const Color(0xFF2A2E39) : const Color(0xFFEFF2F5);
+    final border = dark ? const Color(0xFF2A2E39) : const Color(0xFFD6DCDE);
+    final label = dark ? const Color(0xFF363A45) : const Color(0xFF131722);
+    final o = _chart.options;
+    _chart.applyOptions(
+      o.copyWith(
+        layout: o.layout.copyWith(
+          backgroundColor: bg,
+          textColor: text,
+          panes: PaneOptions(separatorColor: border),
+        ),
+        crosshair: o.crosshair.copyWith(
+          vertLine: o.crosshair.vertLine.copyWith(labelBackgroundColor: label),
+          horzLine: o.crosshair.horzLine.copyWith(labelBackgroundColor: label),
+        ),
+        grid: GridOptions(
+          vertLines: GridLineOptions(color: grid),
+          horzLines: GridLineOptions(color: grid),
+        ),
+        rightPriceScale: o.rightPriceScale.copyWith(
+          borderColor: border,
+          mode: _mode,
+        ),
+        timeScale: o.timeScale.copyWith(borderColor: border),
+      ),
+    );
+    _chart
+        .priceScale('right', 1)
+        .applyOptions(
+          _chart
+              .priceScale('right', 1)
+              .options
+              .copyWith(
+                mode: PriceScaleMode.normal,
+                scaleMargins: const ScaleMargins(top: 0.1, bottom: 0.1),
+              ),
+        );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (_dark != dark) {
+      _dark = dark;
+      _applyTheme(dark);
+    }
+  }
+
+  @override
+  void dispose() {
+    selection.removeListener(_onAssetChanged);
+    _timer?.cancel();
+    _chart.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    Color priceColor = Colors.white70;
-    if (latestPrice != null && prevPrice != null) {
-      if (latestPrice! > prevPrice!) {
-        priceColor = const Color(0xFF26A69A);
-      } else if (latestPrice! < prevPrice!) {
-        priceColor = const Color(0xFFEF5350);
-      }
-    }
+    final hasBars = _bars.isNotEmpty;
+    final index = !hasBars
+        ? -1
+        : (_hoveredTime == null
+              ? _bars.length - 1
+              : _bars.indexWhere((b) => b.time == _hoveredTime));
+    final i = index < 0 ? _bars.length - 1 : index;
+    final bar = hasBars ? _bars[i] : null;
+    final vol = hasBars ? _volumes[i] : null;
+    final rsiValue = bar == null
+        ? null
+        : _rsi
+              .data()
+              .whereType<LineData>()
+              .where((d) => d.time == bar.time)
+              .firstOrNull
+              ?.value;
+    final color = (bar?.isUp ?? true) ? _up : _down;
+    final dark = _dark ?? false;
+    final precision = pricePrecision(selection.asset.symbol);
 
-    return Material(
-      color: const Color(0xFF1E1E2E),
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          child: Row(
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${selection.asset.symbol} · $_intervalLabel'),
+        actions: [
+          PopupMenuButton<MainType>(
+            tooltip: 'Series type',
+            icon: const Icon(Icons.candlestick_chart),
+            initialValue: _type,
+            onSelected: _switchType,
+            itemBuilder: (_) => [
+              for (final t in MainType.values)
+                PopupMenuItem(value: t, child: Text(t.name)),
+            ],
+          ),
+          PopupMenuButton<PriceScaleMode>(
+            tooltip: 'Price scale mode',
+            icon: const Icon(Icons.straighten),
+            initialValue: _mode,
+            onSelected: _switchMode,
+            itemBuilder: (_) => [
+              for (final m in PriceScaleMode.values)
+                PopupMenuItem(value: m, child: Text(m.name)),
+            ],
+          ),
+          IconButton(
+            tooltip: 'Fit content',
+            icon: const Icon(Icons.fit_screen),
+            onPressed: () => _chart.timeScale().fitContent(),
+          ),
+          IconButton(
+            tooltip: 'Go to real time',
+            icon: const Icon(Icons.last_page),
+            onPressed: () => _chart.timeScale().scrollToRealTime(),
+          ),
+          IconButton(
+            tooltip: 'Theme',
+            icon: Icon(dark ? Icons.light_mode : Icons.dark_mode),
+            onPressed: () {
+              setState(() => _dark = !dark);
+              _applyTheme(!dark);
+            },
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Container(
+          color: _chart.options.layout.backgroundColor,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: asset.color.withValues(alpha: 0.15),
-                child: Icon(asset.icon, color: asset.color, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      asset.displayName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      asset.shortName,
-                      style: TextStyle(
-                        color: asset.color.withValues(alpha: 0.8),
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.0,
-                      ),
-                    ),
-                  ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                child: DefaultTextStyle(
+                  style: TextStyle(
+                    color: _chart.options.layout.textColor,
+                    fontSize: 12,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  child: bar == null
+                      ? const Text(' ')
+                      : Wrap(
+                          spacing: 10,
+                          children: [
+                            _Legend('O', bar.open, color, precision),
+                            _Legend('H', bar.high, color, precision),
+                            _Legend('L', bar.low, color, precision),
+                            _Legend('C', bar.close, color, precision),
+                            if (vol != null && vol.value > 0)
+                              Text(
+                                'Vol ${(vol.value / 1000).toStringAsFixed(1)}K',
+                              ),
+                            if (rsiValue != null)
+                              _Legend(
+                                'RSI',
+                                rsiValue,
+                                const Color(0xFF7E57C2),
+                                2,
+                              ),
+                          ],
+                        ),
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    latestPrice != null
-                        ? '\$${latestPrice!.toStringAsFixed(2)}'
-                        : '---',
-                    style: TextStyle(
-                      color: priceColor,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  if (latestPrice != null && prevPrice != null)
-                    Text(
-                      '${latestPrice! >= prevPrice! ? '+' : ''}'
-                      '${((latestPrice! - prevPrice!) / prevPrice! * 100).toStringAsFixed(2)}%',
-                      style: TextStyle(
-                        color: priceColor,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                ],
+              Expanded(
+                child: Stack(
+                  children: [
+                    SwmChart(controller: _chart),
+                    if (_loading)
+                      const Center(child: CircularProgressIndicator()),
+                  ],
+                ),
               ),
             ],
           ),
@@ -347,825 +901,1321 @@ class _AssetListTile extends StatelessWidget {
   }
 }
 
-// ============================================================
-// 5. صفحه نمودار
-// ============================================================
-enum _ChartDrawTool { trendLine, fibonacci, clearDrawings }
-
-class ChartPage extends StatefulWidget {
-  final Asset asset;
-
-  const ChartPage({super.key, required this.asset});
-
+class _Legend extends StatelessWidget {
+  const _Legend(this.label, this.value, this.color, this.precision);
+  final String label;
+  final double value;
+  final Color color;
+  final int precision;
   @override
-  State<ChartPage> createState() => _ChartPageState();
+  Widget build(BuildContext context) {
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: '$label '),
+          TextSpan(
+            text: value.toStringAsFixed(precision),
+            style: TextStyle(color: color),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-class _ChartPageState extends State<ChartPage> {
-  List<CandleData> _candles = [];
-  Timer? _pollTimer;
+// ============================================================
+// 5. Pro tab
+// ============================================================
+class ProScreen extends StatefulWidget {
+  const ProScreen({super.key});
+  @override
+  State<ProScreen> createState() => ProScreenState();
+}
 
-  String _selectedTimeframe = '1h';
-  bool _loading = false;
-  String _lastError = '';
-  double? _latestPrice;
-  bool _liveActive = false;
+class ProScreenState extends State<ProScreen> {
+  static const _intervals = [
+    '1m',
+    '5m',
+    '15m',
+    '30m',
+    '1h',
+    '4h',
+    '1D',
+    '1W',
+    '1M',
+  ];
 
-  ChartType _chartType = ChartType.candlestick;
-  bool _showSma = false;
-  bool _showEma = false;
-  bool _showBollinger = false;
-  bool _showRsi = false;
-  bool _showMacd = false;
-
-  final TradingLineManager _priceLineManager = TradingLineManager();
-  String? _priceLineId;
-  final TrendLineManager _trendLineManager = TrendLineManager();
-  final FibonacciManager _fibonacciManager = FibonacciManager();
-  _ChartDrawTool? _activeDrawTool;
-
-  static const Color _candleUpColor = Color(0xFF26A69A);
-  static const Color _candleDownColor = Color(0xFFEF5350);
-  static const Color _surfaceColor = Color(0xFF1E1E2E);
-  static const Color _surfaceAlt = Color(0xFF2A2A3C);
-
-  static const Map<String, String> _timeframeMap = {
-    '1m': '1m',
-    '5m': '5m',
-    '15m': '15m',
-    '30m': '30m',
-    '1h': '1h',
-    '4h': '4h',
-    '1D': '1d',
-    '1W': '1w',
-    '1M': '1M',
-  };
+  late final ProChartController pro = ProChartController(
+    symbol: selection.asset.symbol,
+    interval: '1h',
+  );
+  Timer? _ticks;
+  String _interval = '1h';
+  String? _saved;
+  bool _loading = true;
+  bool _indicatorsAdded = false;
+  int _loadId = 0;
 
   @override
   void initState() {
     super.initState();
-    _loadCandles();
-    _startPolling();
+    _applyPriceFormat();
+    selection.addListener(_onAssetChanged);
+    _load(_interval);
+    _ticks = Timer.periodic(const Duration(seconds: 3), (_) => _tick());
   }
 
-  void _startPolling() {
-    // دریافت اولیه
-    BiquoteService.fetchLatestPrice(widget.asset.symbol).then((price) {
-      if (price != null && mounted) {
-        setState(() {
-          _latestPrice = price;
-          _liveActive = true;
-          _applyTick(price);
-        });
-      }
-    });
+  void _applyPriceFormat() {
+    final s = pro.mainSeries;
+    if (s is CandlestickSeriesApi) {
+      s.applyOptions(
+        s.options.copyWith(priceFormat: priceFormatFor(selection.asset.symbol)),
+      );
+    }
+  }
 
-    // نظرسنجی هر ۵ ثانیه
-    _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
-      final price = await BiquoteService.fetchLatestPrice(widget.asset.symbol);
-      if (price != null && mounted) {
-        setState(() {
-          _latestPrice = price;
-          _liveActive = true;
-          _applyTick(price);
-        });
-      }
-    });
+  void _onAssetChanged() {
+    pro.symbol = selection.asset.symbol;
+    pro.drawings.select(null);
+    pro.drawings.layer.drawings = [];
+    pro.trading.clear();
+    _applyPriceFormat();
+    _load(_interval);
+  }
+
+  Future<void> _load(String interval) async {
+    final myId = ++_loadId;
+    _interval = interval;
+    setState(() => _loading = true);
+    final data = await BiquoteService.fetchCandles(
+      symbol: selection.asset.symbol,
+      interval: interval,
+      limit: 500,
+    );
+    if (!mounted || myId != _loadId) return;
+    pro.setData(data.bars, volumes: data.hasVolume ? data.volumes : null);
+    final n = data.bars.length;
+    if (n > 0) {
+      pro.chart.timeScale().setVisibleLogicalRange(
+        LogicalRange(math.max(0, n - 120).toDouble(), n + 5.0),
+      );
+      _decorate(data);
+    }
+    setState(() => _loading = false);
+  }
+
+  void _decorate(MarketData data) {
+    if (!_indicatorsAdded) {
+      _indicatorsAdded = true;
+      pro.addIndicator(IndicatorCatalog.byId('ema')!, values: {'period': 50});
+      pro.addIndicator(IndicatorCatalog.byId('supertrend')!);
+      pro.addIndicator(IndicatorCatalog.byId('rsi')!);
+      pro.chart.panes()[0].setStretchFactor(2.5);
+    }
+    final bars = pro.bars;
+    final n = bars.length;
+    if (n < 120 || pro.drawings.drawings.isNotEmpty) return;
+    final last = bars.last.close;
+    pro.drawings.add(
+      PositionDrawing(
+        id: 'long',
+        anchors: [
+          DrawingAnchor((n - 48).toDouble(), bars[n - 48].close),
+          DrawingAnchor((n - 22).toDouble(), bars[n - 48].close * 1.012),
+        ],
+      )..completed(),
+    );
+    if (data.hasVolume) {
+      pro.drawings.add(
+        AnchoredVwapDrawing(
+          id: 'vwap',
+          anchors: [DrawingAnchor((n - 110).toDouble(), 0)],
+          source: pro.mainSeries,
+          volume: pro.volumeSeries,
+        ),
+      );
+    }
+    pro.trading.add(
+      TradingLine(
+        id: 'alert',
+        kind: TradingLineKind.alert,
+        price: last * 1.018,
+        label: 'Alert',
+      ),
+    );
+  }
+
+  Future<void> _tick() async {
+    if (_loading || pro.bars.isEmpty) return;
+    final symbol = selection.asset.symbol;
+    final price = await BiquoteService.fetchLatestPrice(symbol);
+    if (price == null ||
+        !mounted ||
+        _loading ||
+        pro.bars.isEmpty ||
+        symbol != selection.asset.symbol)
+      return;
+    final bar = mergeTick(pro.bars.last, price, _interval);
+    if (bar != null) pro.update(bar);
+  }
+
+  void _save() {
+    _saved = jsonEncode(pro.saveState());
+    _snack(
+      'Saved ${_saved!.length} bytes: ${pro.indicators.length} indicators, ${pro.drawings.drawings.length} drawings',
+    );
+  }
+
+  void _restore() {
+    final saved = _saved;
+    if (saved == null) return _snack('Nothing saved yet');
+    pro.restoreState(jsonDecode(saved) as Map<String, Object?>);
+    _snack('Restored');
+  }
+
+  void _snack(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+    );
+
+  @override
+  void dispose() {
+    selection.removeListener(_onAssetChanged);
+    _ticks?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      SwmProChart(
+        controller: pro,
+        intervals: _intervals,
+        onIntervalChanged: _load,
+        onSymbolTap: () => _snack('Pick the asset in the Watchlist tab'),
+        actions: [
+          IconButton(
+            tooltip: 'Save chart',
+            icon: const Icon(Icons.save_outlined),
+            onPressed: _save,
+          ),
+          IconButton(
+            tooltip: 'Restore chart',
+            icon: const Icon(Icons.restore),
+            onPressed: _restore,
+          ),
+        ],
+      ),
+      if (_loading) const Center(child: CircularProgressIndicator()),
+    ],
+  );
+}
+
+// ============================================================
+// 6. Yields and Options tabs
+// ============================================================
+class YieldCurveScreen extends StatefulWidget {
+  const YieldCurveScreen({super.key});
+  @override
+  State<YieldCurveScreen> createState() => _YieldCurveScreenState();
+}
+
+class _YieldCurveScreenState extends State<YieldCurveScreen> {
+  late final ChartController _chart = ChartController.yieldCurve(
+    options: ChartOptions(
+      timeScale: const TimeScaleOptions(
+        ignoreWhitespaceIndices: true,
+        fixLeftEdge: true,
+        fixRightEdge: true,
+      ),
+      leftPriceScale: const PriceScaleOptions(visible: true),
+      rightPriceScale: const PriceScaleOptions(visible: false),
+      localization: LocalizationOptions(
+        priceFormatter: (v) => '${v.toStringAsFixed(2)}%',
+      ),
+    ),
+    yieldCurve: const YieldCurveOptions(minimumTimeRange: 360),
+  );
+
+  static const _maturities = [1, 2, 3, 6, 12, 24, 36, 60, 84, 120, 240, 360];
+  static const _today = [
+    5.52,
+    5.50,
+    5.46,
+    5.33,
+    5.05,
+    4.72,
+    4.53,
+    4.36,
+    4.33,
+    4.29,
+    4.50,
+    4.40,
+  ];
+  static const _yearAgo = [
+    4.70,
+    4.75,
+    4.80,
+    4.95,
+    4.85,
+    4.40,
+    4.17,
+    3.94,
+    3.89,
+    3.82,
+    4.02,
+    3.85,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _chart
+        .addAreaSeries(
+          const AreaSeriesOptions(
+            lineColor: Color(0xFF2962FF),
+            topColor: Color(0x552962FF),
+            bottomColor: Color(0x002962FF),
+            lineWidth: 2,
+            lineType: LineType.curved,
+            pointMarkersVisible: true,
+            title: 'Today',
+          ),
+        )
+        .setData([
+          for (var i = 0; i < _maturities.length; i++)
+            AreaData(time: _maturities[i], value: _today[i]),
+        ]);
+    _chart
+        .addLineSeries(
+          const LineSeriesOptions(
+            color: Color(0xFFFF9800),
+            lineWidth: 2,
+            lineStyle: LineStyle.dashed,
+            lineType: LineType.curved,
+            title: '1Y ago',
+          ),
+        )
+        .setData([
+          for (var i = 0; i < _maturities.length; i++)
+            LineData(time: _maturities[i], value: _yearAgo[i]),
+        ]);
+    _chart.timeScale().fitContent();
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _chart.dispose();
     super.dispose();
   }
 
-  void _applyTick(double mid) {
-    final tfSeconds = _getTimeframeSeconds();
-    final bucketMs =
-        (DateTime.now().millisecondsSinceEpoch ~/ (tfSeconds * 1000)) *
-        (tfSeconds * 1000);
+  @override
+  Widget build(BuildContext context) => SwmChart(controller: _chart);
+}
 
-    _updatePriceLine(mid);
+class OptionsChainScreen extends StatefulWidget {
+  const OptionsChainScreen({super.key});
+  @override
+  State<OptionsChainScreen> createState() => _OptionsChainScreenState();
+}
 
-    if (_candles.isEmpty || _candles.last.timestamp < bucketMs) {
-      _candles.add(
-        CandleData(
-          timestamp: bucketMs,
-          open: mid,
-          high: mid,
-          low: mid,
-          close: mid,
-          volume: 1,
-        ),
-      );
-      if (_candles.length > 750) _candles.removeAt(0);
-      return;
-    }
-
-    if (_candles.last.timestamp > bucketMs) return;
-
-    final last = _candles.last;
-    final high = (last.high ?? mid) > mid ? (last.high ?? mid) : mid;
-    final low = (last.low ?? mid) < mid ? (last.low ?? mid) : mid;
-    _candles[_candles.length - 1] = CandleData(
-      timestamp: last.timestamp,
-      open: last.open ?? mid,
-      high: high,
-      low: low,
-      close: mid,
-      volume: (last.volume ?? 0) + 1,
-    );
-  }
-
-  void _updatePriceLine(double price) {
-    final prevClose = _candles.length >= 2
-        ? _candles[_candles.length - 2].close
-        : null;
-    final up = prevClose == null || price >= prevClose;
-    final color = up ? _candleUpColor : _candleDownColor;
-
-    final id = _priceLineId;
-    if (id == null || !_priceLineManager.hasLine(id)) {
-      _priceLineId = _priceLineManager.addLine(
-        TradingLine(
-          price: price,
-          type: TradingLineType.custom,
-          style: _buildPriceLineStyle(color),
-          options: TradingLineOptions(
-            showLabel: false,
-            showPrice: true,
-            draggable: false,
-            deletable: false,
-            priceFormatter: (p) => p.toStringAsFixed(2),
+class _OptionsChainScreenState extends State<OptionsChainScreen> {
+  late final ChartController _chart = ChartController.options(precision: 0);
+  @override
+  void initState() {
+    super.initState();
+    const spot = 100.0;
+    final strikes = [for (var k = 70.0; k <= 130; k += 2.5) k];
+    _chart
+        .addLineSeries(
+          const LineSeriesOptions(
+            color: Color(0xFF7E57C2),
+            lineWidth: 2,
+            title: 'IV %',
           ),
-        ),
-      );
-      return;
-    }
-
-    _priceLineManager.updateLine(
-      id,
-      (line) => line.copyWith(style: line.style.copyWith(color: color)),
-    );
-    _priceLineManager.updateLinePrice(id, price);
-  }
-
-  TradingLineStyle _buildPriceLineStyle(Color color) {
-    return TradingLineStyle(
-      color: color,
-      lineWidth: 1.2,
-      dashPattern: const [4, 4],
-      priceColor: Colors.white,
-      priceFontSize: 10.5,
-      priceBackgroundColor: color,
-    );
-  }
-
-  DrawingPlacement? get _currentPlacement {
-    switch (_activeDrawTool) {
-      case _ChartDrawTool.trendLine:
-        return const DrawingPlacement(
-          pointCount: 2,
-          preview: PlacementPreviewShape.line,
-          color: Color(0xFF42A5F5),
-        );
-      case _ChartDrawTool.fibonacci:
-        return const DrawingPlacement(
-          pointCount: 2,
-          preview: PlacementPreviewShape.rectangle,
-          color: Color(0xFFAB47BC),
-        );
-      case _ChartDrawTool.clearDrawings:
-      case null:
-        return null;
-    }
-  }
-
-  void _onPlacementComplete(List<PlacementPoint> points) {
-    if (points.length < 2 || _activeDrawTool == null) return;
-    final a = points[0];
-    final b = points[1];
-
-    if (_activeDrawTool == _ChartDrawTool.trendLine) {
-      if (a.timestamp != b.timestamp) {
-        _trendLineManager.addTrendLine(
-          TrendLine(
-            startTime: a.timestamp,
-            startPrice: a.price,
-            endTime: b.timestamp,
-            endPrice: b.price,
-            style: TrendLineStyle(
-              color: const Color(0xFF42A5F5),
-              lineWidth: 1.6,
-              labelStyle: const TextStyle(color: Colors.white70, fontSize: 10),
+        )
+        .setData([
+          for (final k in strikes)
+            LineData(time: k, value: 18 + 0.02 * (k - spot) * (k - spot) / 2.5),
+        ]);
+    _chart
+        .addHistogramSeries(
+          const HistogramSeriesOptions(
+            priceScaleId: 'oi',
+            priceFormat: PriceFormat.volume(),
+            lastValueVisible: false,
+            priceLineVisible: false,
+          ),
+        )
+        .setData([
+          for (final k in strikes)
+            HistogramData(
+              time: k,
+              value: 5000 / (1 + ((k - spot) / 8) * ((k - spot) / 8)),
+              color: k < spot
+                  ? const Color(0x8026A69A)
+                  : const Color(0x80EF5350),
             ),
-            options: const TrendLineOptions(draggable: true, showAngle: true),
+        ]);
+    _chart
+        .priceScale('oi')
+        .applyOptions(
+          const PriceScaleOptions(
+            scaleMargins: ScaleMargins(top: 0.7, bottom: 0),
           ),
         );
-      }
-    } else {
-      final high = a.price >= b.price ? a.price : b.price;
-      final low = a.price < b.price ? a.price : b.price;
-      final t0 = a.timestamp <= b.timestamp ? a.timestamp : b.timestamp;
-      final t1 = a.timestamp <= b.timestamp ? b.timestamp : a.timestamp;
-      if (high > low && t0 != t1) {
-        _fibonacciManager.addFibonacci(
-          FibonacciRetracement(
-            highPrice: high,
-            lowPrice: low,
-            startTime: t0,
-            endTime: t1,
-            options: const FibonacciOptions(draggable: true),
-            style: const FibonacciStyle(
-              labelStyle: TextStyle(color: Colors.white70, fontSize: 10),
-            ),
-          ),
-        );
-      }
-    }
-    if (mounted) setState(() {});
+    _chart.timeScale().fitContent();
   }
 
-  void _toggleDrawTool(_ChartDrawTool? tool) {
-    if (tool == _ChartDrawTool.clearDrawings) {
-      _clearDrawings();
-      return;
-    }
-    setState(() {
-      _activeDrawTool = identical(_activeDrawTool, tool) ? null : tool;
-    });
+  @override
+  void dispose() {
+    _chart.dispose();
+    super.dispose();
   }
 
-  void _clearDrawings() {
-    setState(() {
-      _trendLineManager.clear();
-      _fibonacciManager.clear();
-      _activeDrawTool = null;
-    });
+  @override
+  Widget build(BuildContext context) => SwmChart(controller: _chart);
+}
+
+// ============================================================
+// 7. Pro tools tab
+// ============================================================
+enum ToolsMode {
+  drawings('Drawings', Icons.draw),
+  overlays('Overlays', Icons.layers),
+  indicators('Indicators', Icons.insights),
+  orders('Orders', Icons.swap_vert),
+  trend('Trend', Icons.trending_up),
+  analysis('Analysis', Icons.auto_graph),
+  sessions('Sessions', Icons.align_horizontal_left),
+  forecast('Forecast', Icons.query_stats),
+  heikinAshi('Heikin-Ashi', Icons.candlestick_chart),
+  renko('Renko', Icons.view_week),
+  compare('Compare', Icons.compare_arrows),
+  sync('Sync', Icons.link);
+
+  const ToolsMode(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+class ToolsScreen extends StatefulWidget {
+  const ToolsScreen({super.key, this.mode = ToolsMode.drawings});
+  final ToolsMode mode;
+  @override
+  State<ToolsScreen> createState() => ToolsScreenState();
+}
+
+class ToolsScreenState extends State<ToolsScreen> {
+  static const _interval = 3600;
+  static const _count = 90;
+  static const _minBars = 150;
+
+  late ToolsMode _mode = widget.mode;
+  List<CandlestickData> _bars = [];
+  List<CandlestickData> _long = [];
+  List<double>? _longVolumes;
+  List<(Asset, List<LineData>)>? _compare;
+  bool _loadingCompare = false;
+  bool _loading = true;
+  int _loadId = 0;
+  int _gen = 0;
+  ChartController? _chart;
+  ChartController? _chart2;
+  CrosshairSync? _sync;
+
+  String get _name => selection.asset.symbol;
+
+  @override
+  void initState() {
+    super.initState();
+    selection.addListener(_load);
+    _load();
   }
 
-  IconData get _chartTypeIcon {
-    switch (_chartType) {
-      case ChartType.candlestick:
-        return Icons.candlestick_chart;
-      case ChartType.bar:
-        return Icons.bar_chart;
-      case ChartType.line:
-        return Icons.show_chart;
-      case ChartType.heikinAshi:
-        return Icons.waterfall_chart;
-    }
-  }
-
-  void _cycleChartType() {
-    setState(() {
-      _chartType = switch (_chartType) {
-        ChartType.candlestick => ChartType.line,
-        ChartType.line => ChartType.heikinAshi,
-        ChartType.heikinAshi => ChartType.candlestick,
-        ChartType.bar => ChartType.candlestick,
-      };
-    });
-  }
-
-  void _showIndicatorsSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: _surfaceColor,
-      barrierColor: Colors.black54,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
-            return SafeArea(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
-                    child: Text(
-                      'ایندیکتورها',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  _indicatorSwitch('SMA (20)', _showSma, (v) {
-                    setState(() => _showSma = v);
-                    setSheetState(() {});
-                  }),
-                  _indicatorSwitch('EMA (50)', _showEma, (v) {
-                    setState(() => _showEma = v);
-                    setSheetState(() {});
-                  }),
-                  _indicatorSwitch('Bollinger (20, 2)', _showBollinger, (v) {
-                    setState(() => _showBollinger = v);
-                    setSheetState(() {});
-                  }),
-                  _indicatorSwitch('RSI (14)', _showRsi, (v) {
-                    setState(() => _showRsi = v);
-                    setSheetState(() {});
-                  }),
-                  _indicatorSwitch('MACD (12, 26, 9)', _showMacd, (v) {
-                    setState(() => _showMacd = v);
-                    setSheetState(() {});
-                  }),
-                  const SizedBox(height: 8),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _indicatorSwitch(
-    String label,
-    bool value,
-    ValueChanged<bool> onChanged,
-  ) {
-    return SwitchListTile(
-      dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-      title: Text(
-        label,
-        style: const TextStyle(color: Colors.white70, fontSize: 13),
-      ),
-      value: value,
-      activeTrackColor: const Color(0xFFD32F2F),
-      activeThumbColor: Colors.white,
-      inactiveTrackColor: _surfaceAlt,
-      inactiveThumbColor: Colors.white38,
-      onChanged: onChanged,
-    );
-  }
-
-  Future<void> _loadCandles() async {
-    setState(() {
-      _loading = true;
-      _lastError = '';
-    });
-
-    final interval = _timeframeMap[_selectedTimeframe]!;
-    final candles = await BiquoteService.fetchCandles(
-      symbol: widget.asset.symbol,
-      interval: interval,
+  Future<void> _load() async {
+    final myId = ++_loadId;
+    setState(() => _loading = true);
+    final data = await BiquoteService.fetchCandles(
+      symbol: selection.asset.symbol,
+      interval: '1h',
       limit: 500,
     );
-
-    if (!mounted) return;
-
+    if (!mounted || myId != _loadId) return;
     setState(() {
+      _long = data.bars;
+      _longVolumes = data.hasVolume ? data.volumes : null;
+      _bars = _long.length >= _count
+          ? _long.sublist(_long.length - _count)
+          : _long;
+      _compare = null;
       _loading = false;
-      if (candles.isEmpty) {
-        _lastError =
-            'داده‌ای برای ${widget.asset.displayName} ($_selectedTimeframe) دریافت نشد';
-      } else {
-        _candles = candles;
-        _latestPrice = candles.last.close;
-        if (candles.last.close != null) {
-          _updatePriceLine(candles.last.close!);
-        }
-      }
+      _build();
     });
   }
 
-  int _getTimeframeSeconds() {
-    switch (_selectedTimeframe) {
-      case '1m':
-        return 60;
-      case '5m':
-        return 300;
-      case '15m':
-        return 900;
-      case '30m':
-        return 1800;
-      case '1h':
-        return 3600;
-      case '4h':
-        return 14400;
-      case '1D':
-        return 86400;
-      case '1W':
-        return 604800;
-      case '1M':
-        return 2592000;
-      default:
-        return 60;
+  ToolsMode get mode => _mode;
+  set mode(ToolsMode value) {
+    if (value == _mode) return;
+    setState(() {
+      _mode = value;
+      _build();
+    });
+  }
+
+  void _build() {
+    _sync?.dispose();
+    _sync = null;
+    _chart?.dispose();
+    _chart2?.dispose();
+    _chart2 = null;
+    _chart = null;
+    _gen++;
+    if (_long.length < _minBars) return;
+    final format = priceFormatFor(selection.asset.symbol);
+    final chart = ChartController(
+      options: const ChartOptions(
+        timeScale: TimeScaleOptions(
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 4,
+        ),
+      ),
+    );
+    final data = switch (_mode) {
+      ToolsMode.drawings || ToolsMode.overlays => _bars,
+      ToolsMode.heikinAshi => heikinAshi(_long),
+      ToolsMode.renko => renko(_long, boxSize: _renkoBox),
+      _ => _long,
+    };
+    final candles = chart.addCandlestickSeries(
+      CandlestickSeriesOptions(borderVisible: false, priceFormat: format),
+    )..setData(data);
+    chart.timeScale().fitContent();
+    _chart = chart;
+    switch (_mode) {
+      case ToolsMode.drawings:
+        _addDrawings(chart);
+      case ToolsMode.overlays:
+        _addOverlays(chart, candles);
+      case ToolsMode.indicators:
+        _addIndicators(chart, candles);
+      case ToolsMode.orders:
+        _addOrders(chart, candles);
+      case ToolsMode.heikinAshi:
+        createLegend(chart, LegendOptions(title: '$_name · 1h · Heikin-Ashi'));
+      case ToolsMode.renko:
+        createLegend(
+          chart,
+          LegendOptions(title: '$_name · Renko $_renkoBox', showChange: false),
+        );
+      case ToolsMode.compare:
+        _addComparisons(chart);
+      case ToolsMode.trend:
+        _addTrend(chart, candles);
+      case ToolsMode.analysis:
+        _addAnalysis(chart, candles);
+      case ToolsMode.sessions:
+        _addSessions(chart, candles);
+      case ToolsMode.forecast:
+        _addForecast(chart, candles);
+      case ToolsMode.sync:
+        _addSync(chart, candles);
     }
   }
 
-  void _onTimeframeChanged(String tf) {
-    if (tf == _selectedTimeframe) return;
-    setState(() => _selectedTimeframe = tf);
-    _loadCandles();
+  double get _renkoBox =>
+      double.parse((_long.last.close * 0.0017).toStringAsPrecision(1));
+
+  void _pointAt(ChartController chart, SeriesApi series, int back) {
+    final bar = _long[_long.length - back];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_chart == chart)
+        chart.setCrosshairPosition(bar.close, bar.time, series);
+    });
   }
 
-  ChartStyle _buildChartStyle() {
-    return ChartStyle(
-      volumeHeightFactor: 0.15,
-      priceLabelWidth: 60,
-      timeLabelHeight: 22,
-      timeLabelStyle: const TextStyle(color: Colors.white54, fontSize: 10),
-      priceLabelStyle: const TextStyle(color: Colors.white70, fontSize: 11),
-      chartType: _chartType,
-      lineWidth: 1.8,
-      lineColor: widget.asset.color,
-      priceGainColor: _candleUpColor,
-      priceLossColor: _candleDownColor,
-      showVolume: true,
-      volumeColor: const Color(0x26FFFFFF),
-      gridStyle: const GridStyle(
-        showHorizontalGrid: true,
-        horizontalGridColor: Color(0x1FFFFFFF),
-        horizontalStrokeWidth: 0.5,
-        showVerticalGrid: true,
-        verticalGridColor: Color(0x0DFFFFFF),
-        verticalStrokeWidth: 0.5,
-      ),
-      selectionHighlightColor: const Color(0x14FFFFFF),
-      crosshairLabelColor: _surfaceAlt,
-      crosshairDashed: true,
-      overlayBackgroundColor: const Color(0xF02A2A3C),
-      candleBorderRadius: 1.5,
-      adaptiveLabels: true,
-    );
-  }
-
-  List<Indicator> get _indicators {
+  List<TaPoint> get _taBars {
+    final r = math.Random(11);
+    final vols = _longVolumes;
     return [
-      if (_showSma)
-        SMAIndicator(
-          period: 20,
-          style: const SMAStyle(lineColor: Color(0xFFFFC107), lineWidth: 1.6),
-        ),
-      if (_showEma)
-        EMAIndicator(
-          period: 50,
-          style: const EMAStyle(lineColor: Color(0xFF42A5F5), lineWidth: 1.6),
-        ),
-      if (_showBollinger)
-        BollingerBandsIndicator(
-          period: 20,
-          stdDev: 2,
-          style: const BollingerBandsStyle(
-            upperBandColor: Color(0x80EF5350),
-            middleBandColor: Color(0x80FFFFFF),
-            lowerBandColor: Color(0x8026A69A),
-            upperBandWidth: 1,
-            middleBandWidth: 1,
-            lowerBandWidth: 1,
-            fillBands: true,
-            fillColor: Color(0x0FFFFFFF),
+      for (final (i, b) in _long.indexed)
+        TaPoint(
+          date: DateTime.fromMillisecondsSinceEpoch(
+            b.time.toInt() * 1000,
+            isUtc: true,
           ),
-        ),
-      if (_showRsi)
-        RSIIndicator(
-          period: 14,
-          panel: IndicatorPanel.separate(height: 0.18),
-          style: const RSIStyle(
-            lineColor: Color(0xFFAB47BC),
-            referenceLinesColor: Color(0x26FFFFFF),
-          ),
-        ),
-      if (_showMacd)
-        MACDIndicator(
-          fastPeriod: 12,
-          slowPeriod: 26,
-          signalPeriod: 9,
-          panel: IndicatorPanel.separate(height: 0.22),
-          style: const MACDStyle(
-            macdLineColor: Color(0xFF42A5F5),
-            signalLineColor: Color(0xFFFF9800),
-            histogramPositiveColor: Color(0xFF26A69A),
-            histogramNegativeColor: Color(0xFFEF5350),
-          ),
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: vols != null
+              ? vols[i]
+              : 200 + r.nextDouble() * 800 + (b.high - b.low) * 4,
         ),
     ];
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E2E),
-        foregroundColor: Colors.white,
-        title: Row(
-          children: [
-            Icon(widget.asset.icon, color: widget.asset.color, size: 20),
-            const SizedBox(width: 8),
-            Text('${widget.asset.displayName} (${widget.asset.shortName})'),
+  void _addTrend(ChartController chart, CandlestickSeriesApi candles) {
+    chart.addIndicator(Supertrend(), source: candles);
+    chart.addIndicator(Hma(21), source: candles);
+    chart.addIndicator(Adx(), source: candles);
+    chart.addIndicator(StochRsi(), source: candles);
+    chart.panes()[0].setStretchFactor(2.2);
+    createLegend(chart, const LegendOptions(mode: LegendMode.tooltip));
+    _pointAt(chart, candles, 120);
+  }
+
+  void _addAnalysis(ChartController chart, CandlestickSeriesApi candles) {
+    final bars = _taBars;
+    final times = [for (final b in _long) b.time];
+    final zigzag = Ta.zigzag(bars, deviation: 1);
+    chart
+        .addLineSeries(
+          const LineSeriesOptions(
+            title: 'ZigZag 1%',
+            color: Color(0x99787B86),
+            lineWidth: 1,
+            lastValueVisible: false,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+          ),
+        )
+        .setData([
+          for (final (i, v) in zigzag.line.indexed)
+            if (v != null) LineData(time: times[i], value: v),
+        ]);
+    final editor = DrawingEditor(chart);
+    final count = Ta.elliottWaves(bars, deviation: 1);
+    if (count != null) {
+      final points = [count.start, ...count.waves];
+      editor.add(
+        PathDrawing(
+          id: 'elliott',
+          anchors: [
+            for (final p in points) DrawingAnchor(p.index.toDouble(), p.price),
           ],
+          labels: [for (final p in points) p.label],
+          style: const DrawingStyle(color: Color(0xFF7E57C2)),
         ),
-        actions: [
-          IconButton(
-            icon: Icon(_chartTypeIcon),
-            tooltip: 'نوع نمودار',
-            onPressed: _cycleChartType,
+      );
+    }
+    for (final line in Ta.autoTrendlines(bars)) {
+      editor.add(
+        TrendLineDrawing(
+          id: line.support ? 'support' : 'resistance',
+          anchors: [
+            DrawingAnchor(line.a.toDouble(), line.pa),
+            DrawingAnchor(line.b.toDouble(), line.pb),
+          ],
+          extendRight: true,
+          style: DrawingStyle(
+            color: line.support
+                ? const Color(0xFF089981)
+                : const Color(0xFFF23645),
+            lineWidth: 2,
           ),
-          IconButton(
-            icon: const Icon(Icons.functions),
-            tooltip: 'ایندیکتورها',
-            onPressed: _showIndicatorsSheet,
-          ),
-          PopupMenuButton<_ChartDrawTool?>(
-            icon: Icon(_activeDrawTool == null ? Icons.edit : Icons.edit_off),
-            tooltip: _activeDrawTool == null
-                ? 'ابزارهای رسم'
-                : 'خروج از حالت رسم',
-            color: _surfaceAlt,
-            onSelected: _toggleDrawTool,
-            itemBuilder: (context) => [
-              PopupMenuItem<_ChartDrawTool?>(
-                value: _ChartDrawTool.trendLine,
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.show_chart,
-                      color: Color(0xFF42A5F5),
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'خط روند',
-                      style: TextStyle(fontSize: 13, color: Colors.white70),
-                    ),
-                    if (_activeDrawTool == _ChartDrawTool.trendLine)
-                      const Icon(Icons.check, size: 16, color: Colors.white70),
-                  ],
-                ),
-              ),
-              PopupMenuItem<_ChartDrawTool?>(
-                value: _ChartDrawTool.fibonacci,
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.functions,
-                      color: Color(0xFFAB47BC),
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'فیبوناچی',
-                      style: TextStyle(fontSize: 13, color: Colors.white70),
-                    ),
-                    if (_activeDrawTool == _ChartDrawTool.fibonacci)
-                      const Icon(Icons.check, size: 16, color: Colors.white70),
-                  ],
-                ),
-              ),
-              const PopupMenuDivider(),
-              PopupMenuItem<_ChartDrawTool?>(
-                value: _ChartDrawTool.clearDrawings,
-                child: const Row(
-                  children: [
-                    Icon(
-                      Icons.delete_sweep_outlined,
-                      color: Colors.white70,
-                      size: 18,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      'پاک کردن ترسیم‌ها',
-                      style: TextStyle(fontSize: 13, color: Colors.white70),
-                    ),
-                  ],
-                ),
-              ),
-              if (_activeDrawTool != null)
-                PopupMenuItem<_ChartDrawTool?>(
-                  value: null,
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.pan_tool_alt_outlined,
-                        color: Colors.white70,
-                        size: 18,
-                      ),
-                      SizedBox(width: 8),
-                      Text(
-                        'خروج از حالت رسم',
-                        style: TextStyle(fontSize: 13, color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'به‌روزرسانی',
-            onPressed: _loadCandles,
-          ),
+        ),
+      );
+    }
+    final last = _long.last.close;
+    candles.attachPrimitive(
+      PriceLevelsPrimitive(
+        levels: [
+          for (final l
+              in Ta.supportResistance(bars, maxLevels: 3) ??
+                  const <SupportResistanceLevel>[])
+            PriceLevel(
+              price: l.price,
+              label: '${l.price < last ? 'S' : 'R'} ×${l.strength}',
+              color: l.price < last
+                  ? const Color(0xFF089981)
+                  : const Color(0xFFF23645),
+              lineStyle: LineStyle.dotted,
+              axisLabel: true,
+            ),
         ],
       ),
-      body: Column(
-        children: [
-          // نوار تایم‌فریم
-          Container(
-            height: 48,
-            color: const Color(0xFF1E1E2E),
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              children: _timeframeMap.keys.map((tf) {
-                final selected = tf == _selectedTimeframe;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 8,
+    );
+    final patterns = <CandlePatternMatch>[];
+    for (final p in Ta.candlePatterns(bars).reversed) {
+      if (p.bullish == null || patterns.length == 3) continue;
+      if (patterns.isEmpty || patterns.last.index - p.index >= 6)
+        patterns.add(p);
+    }
+    createSeriesMarkers(candles, [
+      for (final p in patterns.reversed)
+        SeriesMarker(
+          time: times[p.index],
+          position: p.bullish!
+              ? SeriesMarkerPosition.belowBar
+              : SeriesMarkerPosition.aboveBar,
+          shape: p.bullish!
+              ? SeriesMarkerShape.arrowUp
+              : SeriesMarkerShape.arrowDown,
+          color: p.bullish! ? const Color(0xFF089981) : const Color(0xFFF23645),
+          text: _patternName(p.type),
+        ),
+    ]);
+    createLegend(
+      chart,
+      LegendOptions(title: '$_name · 1h · Ta', showOhlc: false),
+    );
+  }
+
+  static String _patternName(CandlePatternType type) {
+    final name = type.name.replaceFirst(RegExp('^(bullish|bearish)'), '');
+    return name[0].toUpperCase() +
+        name
+            .substring(1)
+            .replaceAllMapped(
+              RegExp('[A-Z]'),
+              (m) => ' ${m[0]!.toLowerCase()}',
+            );
+  }
+
+  void _addSessions(ChartController chart, CandlestickSeriesApi candles) {
+    final bars = _taBars;
+    final times = [for (final b in _long) b.time];
+    final from = math.max(
+      0,
+      bars.length - 24 * 3 - _long.last.time.toInt() ~/ 3600 % 24 - 1,
+    );
+    final sessions = Ta.sessionVolumeProfiles(bars.sublist(from), buckets: 20);
+    candles.attachPrimitive(
+      SessionVolumeProfilePrimitive(
+        sessions: [
+          for (final s in sessions)
+            SessionProfile(
+              from: times[from + s.from],
+              to: times[from + s.to],
+              bins: [
+                for (final b in s.profile.buckets)
+                  VolumeProfileBin(
+                    low: b.priceLow,
+                    high: b.priceHigh,
+                    volume: b.volume,
+                    upVolume: b.upVolume,
                   ),
-                  child: ChoiceChip(
-                    label: Text(
-                      tf,
-                      style: TextStyle(
-                        color: selected ? Colors.white : Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                    selected: selected,
-                    selectedColor: const Color(0xFFD32F2F),
-                    backgroundColor: const Color(0xFF2A2A3C),
-                    onSelected: (_) => _onTimeframeChanged(tf),
-                  ),
-                );
-              }).toList(),
+              ],
             ),
+        ],
+      ),
+    );
+    chart.timeScale().setVisibleLogicalRange(
+      LogicalRange((from - 1).toDouble(), (_long.length + 2).toDouble()),
+    );
+    createLegend(
+      chart,
+      LegendOptions(
+        title: '$_name · 1h · Session volume profile, value area 70%',
+      ),
+    );
+  }
+
+  void _addForecast(ChartController chart, CandlestickSeriesApi candles) {
+    final last = _long.last;
+    final vol =
+        Ta.standardDeviation(_taBars, period: 50).last! / last.close * 0.6;
+    const steps = 30;
+    candles.attachPrimitive(
+      FanPrimitive(
+        anchorTime: last.time,
+        anchorValue: last.close,
+        steps: [
+          for (var k = 1; k <= steps; k++)
+            () {
+              final mid = last.close * (1 + 0.0004 * k);
+              final w = last.close * vol * math.sqrt(k.toDouble());
+              return FanStep(
+                mid: mid,
+                ranges: [
+                  (mid - 1.28 * w, mid + 1.28 * w),
+                  (mid - 1.96 * w, mid + 1.96 * w),
+                ],
+              );
+            }(),
+        ],
+      ),
+    );
+    chart.timeScale().applyOptions(
+      chart.timeScale().options.copyWith(rightOffset: steps + 2),
+    );
+    chart.timeScale().setVisibleLogicalRange(
+      LogicalRange(
+        (_long.length - 90).toDouble(),
+        (_long.length + steps + 2).toDouble(),
+      ),
+    );
+    createLegend(
+      chart,
+      LegendOptions(title: '$_name · 1h · 30h forecast, 80% / 95%'),
+    );
+  }
+
+  void _addSync(ChartController chart, CandlestickSeriesApi candles) {
+    final other = ChartController(
+      options: const ChartOptions(
+        timeScale: TimeScaleOptions(
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 4,
+        ),
+      ),
+    );
+    final h4 = other.addCandlestickSeries(
+      CandlestickSeriesOptions(
+        borderVisible: false,
+        priceFormat: priceFormatFor(selection.asset.symbol),
+      ),
+    )..setData(resample(_long, const Timeframe.hours(4)));
+    other.timeScale().fitContent();
+    _chart2 = other;
+    createLegend(chart, LegendOptions(title: '$_name · 1h'));
+    createLegend(other, LegendOptions(title: '$_name · 4h (resampled)'));
+    _sync = CrosshairSync([(chart, candles), (other, h4)]);
+    _pointAt(chart, candles, 50);
+  }
+
+  void _addIndicators(ChartController chart, CandlestickSeriesApi candles) {
+    chart.addIndicator(Bollinger(), source: candles);
+    chart.addIndicator(
+      Ema(50, color: const Color(0xFFE91E63)),
+      source: candles,
+    );
+    chart.addIndicator(Rsi(14), source: candles);
+    chart.addIndicator(Macd(), source: candles);
+    chart.panes()[0].setStretchFactor(2.2);
+    createLegend(chart, LegendOptions(title: '$_name · 1h'));
+    _pointAt(chart, candles, 30);
+  }
+
+  void _addOrders(ChartController chart, CandlestickSeriesApi candles) {
+    final last = _long.last.close;
+    final p = pricePrecision(selection.asset.symbol);
+    final scale = math.pow(10, p).toDouble();
+    double at(double pct) =>
+        (last * (1 + pct / 100) * scale).roundToDouble() / scale;
+    TradingLines(
+        candles,
+        onAlert: (alert, price) => debugPrint('Alert ${alert.id} at $price'),
+      )
+      ..add(
+        TradingLine(
+          id: 'pos',
+          kind: TradingLineKind.position,
+          price: at(-0.9),
+          quantity: 0.5,
+        ),
+      )
+      ..add(
+        TradingLine(
+          id: 'tp',
+          kind: TradingLineKind.takeProfit,
+          price: at(1.6),
+          quantity: 0.5,
+        ),
+      )
+      ..add(
+        TradingLine(
+          id: 'sl',
+          kind: TradingLineKind.stopLoss,
+          price: at(-2.2),
+          quantity: 0.5,
+        ),
+      )
+      ..add(
+        TradingLine(
+          id: 'buy',
+          kind: TradingLineKind.order,
+          price: at(-1.6),
+          quantity: 0.25,
+        ),
+      )
+      ..add(
+        TradingLine(
+          id: 'alert',
+          kind: TradingLineKind.alert,
+          price: at(0.8),
+          label: 'Alert ↑',
+        ),
+      );
+    createLegend(chart, LegendOptions(title: '$_name · 1h'));
+  }
+
+  void _addComparisons(ChartController chart) {
+    final cmp = _compare;
+    if (cmp == null) {
+      _loadCompare();
+      createLegend(chart, LegendOptions(title: '$_name · 1h'));
+      return;
+    }
+    for (final (asset, data) in cmp) {
+      chart.addComparison(data, title: asset.shortName);
+    }
+    createLegend(
+      chart,
+      LegendOptions(
+        title: '$_name vs ${cmp.map((c) => c.$1.shortName).join(', ')} · 1h',
+      ),
+    );
+  }
+
+  Future<void> _loadCompare() async {
+    if (_loadingCompare) return;
+    _loadingCompare = true;
+    final myId = _loadId;
+    final others = kAssets
+        .where((a) => a.symbol != selection.asset.symbol)
+        .take(2)
+        .toList();
+    final results = await Future.wait([
+      for (final a in others)
+        BiquoteService.fetchCandles(
+          symbol: a.symbol,
+          interval: '1h',
+          limit: 500,
+        ),
+    ]);
+    _loadingCompare = false;
+    if (!mounted || myId != _loadId) return;
+    setState(() {
+      _compare = [
+        for (final (i, a) in others.indexed)
+          (
+            a,
+            [
+              for (final b in results[i].bars)
+                LineData(time: b.time, value: b.close),
+            ],
           ),
+      ];
+      if (_mode == ToolsMode.compare) _build();
+    });
+  }
 
-          if (_activeDrawTool != null)
-            Container(
-              height: 28,
-              width: double.infinity,
-              alignment: Alignment.center,
-              color: const Color(0xFFEF5350).withValues(alpha: 0.18),
-              child: Text(
-                _activeDrawTool == _ChartDrawTool.trendLine
-                    ? 'حالت رسم: دو نقطه از نمودار را لمس کنید'
-                    : 'حالت رسم فیبوناچی: دو نقطه را لمس کنید',
-                style: const TextStyle(color: Colors.white, fontSize: 11),
-              ),
+  int _extreme(int from, int to, {required bool high}) {
+    var best = from;
+    for (var i = from; i < to; i++) {
+      final better = high
+          ? _bars[i].high > _bars[best].high
+          : _bars[i].low < _bars[best].low;
+      if (better) best = i;
+    }
+    return best;
+  }
+
+  DrawingAnchor _at(int i, {required bool high}) =>
+      DrawingAnchor(i.toDouble(), high ? _bars[i].high : _bars[i].low);
+
+  void _addDrawings(ChartController chart) {
+    final editor = DrawingEditor(chart);
+    final n = _bars.length;
+    final low1 = _extreme(n - 54, n - 34, high: false);
+    final high1 = _extreme(n - 34, n - 14, high: true);
+    final low2 = _extreme(n - 14, n, high: false);
+    final peak = _extreme(0, n - 40, high: true);
+    final box = _bars.sublist(n - 12, n - 1);
+    final boxHigh = box.map((b) => b.high).reduce(math.max);
+    final boxLow = box.map((b) => b.low).reduce(math.min);
+    const blue = Color(0xFF2962FF);
+    editor
+      ..add(
+        FibRetracementDrawing(
+          id: 'fib',
+          anchors: [_at(peak, high: true), _at(low1, high: false)],
+        ),
+      )
+      ..add(
+        TrendLineDrawing(
+          id: 'trend',
+          anchors: [_at(low1, high: false), _at(low2, high: false)],
+          extendRight: true,
+          style: const DrawingStyle(color: blue, lineWidth: 2),
+        ),
+      )
+      ..add(
+        RectangleDrawing(
+          id: 'range',
+          anchors: [
+            DrawingAnchor((n - 12).toDouble(), boxHigh),
+            DrawingAnchor((n - 2).toDouble(), boxLow),
+          ],
+          style: const DrawingStyle(
+            color: Color(0xFFFF9800),
+            fillColor: Color(0x22FF9800),
+          ),
+        ),
+      )
+      ..add(
+        HorizontalLineDrawing(
+          id: 'resistance',
+          anchors: [DrawingAnchor((n - 1).toDouble(), _bars[high1].high)],
+          label: 'Resistance',
+          style: const DrawingStyle(
+            color: Color(0xFFF23645),
+            lineStyle: LineStyle.dashed,
+          ),
+        ),
+      )
+      ..add(
+        PathDrawing.elliottImpulse(
+          id: 'elliott',
+          anchors: [
+            for (final (from, to, high) in [
+              (0, 4, false),
+              (4, 10, true),
+              (10, 14, false),
+              (14, 22, true),
+              (22, 26, false),
+              (26, 34, true),
+            ])
+              _at(_extreme(from, to, high: high), high: high),
+          ],
+          style: const DrawingStyle(color: Color(0xFF7E57C2)),
+        ),
+      )
+      ..add(
+        TextDrawing(
+          id: 'note',
+          anchors: [
+            DrawingAnchor(
+              (n - 24).toDouble(),
+              _bars[low1].low - (_bars[peak].high - _bars[low1].low) * 0.08,
             ),
+          ],
+          text: 'Breakout?',
+          style: const DrawingStyle(color: Colors.white, fontSize: 12),
+          backgroundColor: blue,
+        ),
+      )
+      ..select('trend');
+  }
 
-          // نوار وضعیت
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            color: const Color(0xFF2A2A3C),
+  void _addOverlays(ChartController chart, CandlestickSeriesApi candles) {
+    final closes = [for (final b in _bars) b.close];
+    final mid = sma(closes, 20);
+    final band = <BandPoint>[];
+    for (var i = 19; i < _bars.length; i++) {
+      final window = closes.sublist(i - 19, i + 1);
+      final mean = mid[i]!;
+      final sd = math.sqrt(
+        window.map((c) => (c - mean) * (c - mean)).reduce((a, b) => a + b) / 20,
+      );
+      band.add(
+        BandPoint(
+          time: _bars[i].time,
+          upper: mean + 2 * sd,
+          lower: mean - 2 * sd,
+        ),
+      );
+    }
+    candles.attachPrimitive(
+      BandFillPrimitive(
+        points: band,
+        options: const BandFillOptions(
+          fillColor: Color(0x1A2962FF),
+          upperLineColor: Color(0xFF2962FF),
+          lowerLineColor: Color(0xFF2962FF),
+        ),
+      ),
+    );
+    chart
+        .addLineSeries(
+          const LineSeriesOptions(
+            color: Color(0xFFFF9800),
+            lineWidth: 1,
+            lastValueVisible: false,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+          ),
+        )
+        .setData([
+          for (var i = 0; i < _bars.length; i++)
+            if (mid[i] != null) LineData(time: _bars[i].time, value: mid[i]!),
+        ]);
+    final prev = _bars.sublist(_bars.length - 48, _bars.length - 24);
+    final h = prev.map((b) => b.high).reduce(math.max);
+    final l = prev.map((b) => b.low).reduce(math.min);
+    final p = (h + l + prev.last.close) / 3;
+    final from = _bars[_bars.length - 24].time;
+    PriceLevel level(double price, String label, Color color) => PriceLevel(
+      price: price,
+      label: label,
+      color: color,
+      lineStyle: LineStyle.dashed,
+      fromTime: from,
+      axisLabel: true,
+      id: label,
+    );
+    candles.attachPrimitive(
+      PriceLevelsPrimitive(
+        levels: [
+          level(2 * p - l, 'R1', const Color(0xFFF23645)),
+          level(p, 'P', const Color(0xFF787B86)),
+          level(2 * p - h, 'S1', const Color(0xFF089981)),
+        ],
+      ),
+    );
+    final lo = _bars.map((b) => b.low).reduce(math.min);
+    final hi = _bars.map((b) => b.high).reduce(math.max);
+    const binCount = 24;
+    final step = (hi - lo) / binCount;
+    final volume = List<double>.filled(binCount, 0),
+        up = List<double>.filled(binCount, 0);
+    final random = math.Random(7);
+    final vols = _longVolumes;
+    final offset = _long.length - _bars.length;
+    for (final (i, b) in _bars.indexed) {
+      final bin = ((b.close - lo) / step).floor().clamp(0, binCount - 1);
+      final v = vols != null
+          ? vols[offset + i]
+          : 500 + random.nextDouble() * 1500;
+      volume[bin] += v;
+      if (b.isUp) up[bin] += v;
+    }
+    candles.attachPrimitive(
+      VolumeProfilePrimitive(
+        bins: [
+          for (var i = 0; i < binCount; i++)
+            VolumeProfileBin(
+              low: lo + i * step,
+              high: lo + (i + 1) * step,
+              volume: volume[i],
+              upVolume: up[i],
+            ),
+        ],
+        options: const VolumeProfileOptions(widthFraction: 0.25),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    selection.removeListener(_load);
+    _sync?.dispose();
+    _chart2?.dispose();
+    _chart?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.circle,
-                      size: 8,
-                      color: _liveActive ? Colors.greenAccent : Colors.grey,
+                for (final m in ToolsMode.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      avatar: Icon(m.icon, size: 16),
+                      label: Text(m.label),
+                      selected: m == _mode,
+                      onSelected: (_) => mode = m,
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _liveActive ? 'Live' : 'Offline',
-                      style: TextStyle(
-                        color: _liveActive ? Colors.greenAccent : Colors.grey,
-                        fontSize: 10,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'candles=${_candles.length}',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-                if (_lastError.isNotEmpty)
-                  Expanded(
-                    child: Text(
-                      _lastError,
-                      style: const TextStyle(
-                        color: Colors.redAccent,
-                        fontSize: 11,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  )
-                else if (_latestPrice != null)
-                  _PriceChangeLabel(
-                    asset: widget.asset,
-                    latestPrice: _latestPrice!,
-                    candles: _candles,
                   ),
               ],
             ),
           ),
-
+        ),
+        if (_loading) const LinearProgressIndicator(minHeight: 2),
+        Expanded(
+          child: _chart == null
+              ? Center(
+                  child: _loading
+                      ? const SizedBox.shrink()
+                      : const Text('Not enough data for this asset'),
+                )
+              : SwmChart(key: ValueKey('chart $_gen'), controller: _chart!),
+        ),
+        if (_chart2 != null) ...[
+          const Divider(height: 1),
           Expanded(
-            child: Container(
-              color: const Color(0xFF12121A),
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _candles.length < 3
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          _lastError.isNotEmpty
-                              ? 'خطا: $_lastError'
-                              : 'داده کافی برای نمایش نمودار وجود ندارد',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            height: 1.5,
-                          ),
-                        ),
-                      ),
-                    )
-                  : InteractiveChart(
-                      candles: _candles,
-                      style: _buildChartStyle(),
-                      indicators: _indicators,
-                      initialVisibleCandleCount: 120,
-                      persistentCrosshair: true,
-                      showWatermark: false,
-                      overlays: [
-                        ..._priceLineManager.lines,
-                        ..._trendLineManager.trendLines,
-                        ..._fibonacciManager.fibonaccis,
-                      ],
-                      placement: _currentPlacement,
-                      onPlacementComplete: _onPlacementComplete,
-                      crosshairTimeLabel: (timestamp) {
-                        final t = DateTime.fromMillisecondsSinceEpoch(
-                          timestamp,
-                        );
-                        String two(int v) => v.toString().padLeft(2, '0');
-                        return '${t.year}/${two(t.month)}/${two(t.day)} '
-                            '${two(t.hour)}:${two(t.minute)}';
-                      },
-                      overlayInfo: (candle) {
-                        String f(double? v) =>
-                            v == null ? '-' : v.toStringAsFixed(2);
-                        final t = DateTime.fromMillisecondsSinceEpoch(
-                          candle.timestamp,
-                        );
-                        String two(int v) => v.toString().padLeft(2, '0');
-                        return {
-                          'تاریخ': '${t.year}/${two(t.month)}/${two(t.day)}',
-                          'ساعت': '${two(t.hour)}:${two(t.minute)}',
-                          'باز': f(candle.open),
-                          'بالاترین': f(candle.high),
-                          'پایین‌ترین': f(candle.low),
-                          'بسته': f(candle.close),
-                        };
-                      },
-                    ),
+            child: SwmChart(
+              key: ValueKey('chart2 $_gen'),
+              controller: _chart2!,
             ),
           ),
         ],
-      ),
+      ],
     );
   }
 }
 
-class _PriceChangeLabel extends StatelessWidget {
-  final Asset asset;
-  final double latestPrice;
-  final List<CandleData> candles;
+// ============================================================
+// 8. Watchlist tab
+// ============================================================
+class WatchlistScreen extends StatefulWidget {
+  const WatchlistScreen({super.key});
+  @override
+  State<WatchlistScreen> createState() => _WatchlistScreenState();
+}
 
-  const _PriceChangeLabel({
-    required this.asset,
-    required this.latestPrice,
-    required this.candles,
-  });
+class _WatchlistScreenState extends State<WatchlistScreen> {
+  final Map<String, List<double>> _prices = {};
+  final Map<String, double> _last = {};
+  Timer? _priceTimer;
+  Timer? _sparkTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    selection.addListener(_onSelection);
+    _loadSparklines();
+    _loadPrices();
+    _priceTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _loadPrices(),
+    );
+    _sparkTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _loadSparklines(),
+    );
+  }
+
+  void _onSelection() => setState(() {});
+
+  Future<void> _loadSparklines() async {
+    await Future.wait([
+      for (final a in kAssets)
+        BiquoteService.fetchCandles(
+          symbol: a.symbol,
+          interval: '30m',
+          limit: 48,
+        ).then((data) {
+          if (data.bars.length < 2 || !mounted) return;
+          setState(
+            () => _prices[a.symbol] = [for (final b in data.bars) b.close],
+          );
+        }),
+    ]);
+  }
+
+  Future<void> _loadPrices() async {
+    await Future.wait([
+      for (final a in kAssets)
+        BiquoteService.fetchLatestPrice(a.symbol).then((p) {
+          if (p == null || !mounted) return;
+          setState(() => _last[a.symbol] = p);
+        }),
+    ]);
+  }
+
+  @override
+  void dispose() {
+    selection.removeListener(_onSelection);
+    _priceTimer?.cancel();
+    _sparkTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    String format(double v) => v.toStringAsFixed(2);
-    final prevClose = candles.length >= 2
-        ? candles[candles.length - 2].close
-        : null;
-    if (prevClose == null) {
-      return Text(
-        '${asset.shortName}/USD: \$${format(latestPrice)}',
-        style: const TextStyle(color: Colors.white70, fontSize: 11),
+    final theme = Theme.of(context);
+    final selected = selection.asset;
+    final selectedIndex = kAssets.indexWhere(
+      (a) => a.symbol == selected.symbol,
+    );
+    final selectedPrice =
+        _last[selected.symbol] ?? _prices[selected.symbol]?.last;
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      children: [
+        Center(
+          child: SwmDonut(
+            size: 200,
+            innerRadius: 62,
+            thickness: 26,
+            slices: [
+              for (final a in kAssets) SwmDonutSlice(value: 1, color: a.color),
+            ],
+            selected: selectedIndex,
+            onSelect: (i) {
+              if (i != null) selection.select(kAssets[i]);
+            },
+            center: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(selected.symbol, style: theme.textTheme.titleMedium),
+                Text(
+                  selectedPrice == null
+                      ? '---'
+                      : selectedPrice.toStringAsFixed(
+                          pricePrecision(selected.symbol),
+                        ),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final a in kAssets) _row(context, a),
+      ],
+    );
+  }
+
+  Widget _row(BuildContext context, Asset a) {
+    final theme = Theme.of(context);
+    final prices = _prices[a.symbol];
+    final price = _last[a.symbol] ?? prices?.last;
+    Widget trailing;
+    if (prices == null || price == null) {
+      trailing = const Text('---');
+    } else {
+      final change = (price - prices.first) / prices.first * 100;
+      final up = change >= 0;
+      final color = up ? kSparklineUpColor : kSparklineDownColor;
+      trailing = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SwmSparkline(
+            values: prices,
+            width: 90,
+            height: 32,
+            baseline: prices.first,
+            curved: true,
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 72,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  price.toStringAsFixed(pricePrecision(a.symbol)),
+                  style: theme.textTheme.bodyMedium,
+                ),
+                Text(
+                  '${up ? '+' : ''}${change.toStringAsFixed(2)}%',
+                  style: theme.textTheme.bodySmall?.copyWith(color: color),
+                ),
+              ],
+            ),
+          ),
+        ],
       );
     }
-    final change = latestPrice - prevClose;
-    final pct = (change / prevClose) * 100;
-    final color = change >= 0
-        ? const Color(0xFF26A69A)
-        : const Color(0xFFEF5350);
-    final sign = change >= 0 ? '+' : '';
-    return Text(
-      '${asset.shortName}/USD: \$${format(latestPrice)} '
-      '($sign${pct.toStringAsFixed(2)}%)',
-      style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600),
+    return ListTile(
+      selected: a.symbol == selection.asset.symbol,
+      selectedTileColor: theme.colorScheme.primary.withValues(alpha: 0.08),
+      onTap: () => selection.select(a),
+      leading: CircleAvatar(radius: 6, backgroundColor: a.color),
+      minLeadingWidth: 12,
+      title: Text(
+        a.symbol,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(a.displayName),
+      trailing: trailing,
     );
   }
 }

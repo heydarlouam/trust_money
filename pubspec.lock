@@ -129,14 +129,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "7.0.1"
-  fixnum:
-    dependency: transitive
-    description:
-      name: fixnum
-      sha256: b6dc7065e46c974bc7c5f143080a6764ec7a4be6da1285ececdc37be96de53be
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "1.1.1"
   flutter:
     dependency: "direct main"
     description: flutter
@@ -200,14 +192,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "4.1.2"
-  intl:
-    dependency: transitive
-    description:
-      name: intl
-      sha256: "1ca20c894b1717686a2319b8548763d812bc0aabdac580420a44c5178c57a867"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "0.20.3"
   json_annotation:
     dependency: transitive
     description:
@@ -272,14 +256,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "0.11.1"
-  message_pack_dart:
-    dependency: transitive
-    description:
-      name: message_pack_dart
-      sha256: "71b9f0ff60e5896e60b337960bb535380d7dba3297b457ac763ccae807385b59"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "2.0.1"
   meta:
     dependency: transitive
     description:
@@ -336,14 +312,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "2.3.0"
-  pipsend_charts:
-    dependency: "direct main"
-    description:
-      name: pipsend_charts
-      sha256: "87e4cb834dbac4a0914331aa73e53a0a34467669025c0ebe805510ac84afa37c"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "1.7.1"
   platform:
     dependency: transitive
     description:
@@ -368,14 +336,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "4.0.0"
-  pool:
-    dependency: transitive
-    description:
-      name: pool
-      sha256: "4177f68c237ea2128d1bee66ac17b2ce05ba3dbaafcbdd54c5d40a39d0b6b11c"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "1.5.3"
   postgrest:
     dependency: transitive
     description:
@@ -448,22 +408,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "2.4.1"
-  shelf:
-    dependency: transitive
-    description:
-      name: shelf
-      sha256: e75e9cf311d7fd712048038cc17c25199c38536c20330d53e7db058b543d5a48
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "1.4.3"
-  signalr_netcore:
-    dependency: "direct main"
-    description:
-      name: signalr_netcore
-      sha256: "8d59dc61284c5ff8aa27c4e3e802fcf782367f06cf42b39d5ded81680b72f8b8"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "1.4.4"
   sky_engine:
     dependency: transitive
     description: flutter
@@ -477,22 +421,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "1.10.2"
-  sse:
-    dependency: transitive
-    description:
-      name: sse
-      sha256: fcc97470240bb37377f298e2bd816f09fd7216c07928641c0560719f50603643
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "4.1.8"
-  sse_channel:
-    dependency: transitive
-    description:
-      name: sse_channel
-      sha256: "9aad5d4eef63faf6ecdefb636c0f857bd6f74146d2196087dcf4b17ab5b49b1b"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "0.1.1"
   stack_trace:
     dependency: transitive
     description:
@@ -550,12 +478,11 @@ packages:
     source: hosted
     version: "2.18.3"
   swm_chart:
-    dependency: "direct main"
+    dependency: "direct overridden"
     description:
-      name: swm_chart
-      sha256: c6de7e36569d26dc24faee004cf2715435f2754e8d08ec40ea731b3cfc23fc78
-      url: "https://pub.flutter-io.cn"
-    source: hosted
+      path: "packages/swm_chart"
+      relative: true
+    source: path
     version: "0.14.0"
   term_glyph:
     dependency: transitive
@@ -573,22 +500,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "0.7.7"
-  trading_chart_flutter:
-    dependency: "direct main"
-    description:
-      name: trading_chart_flutter
-      sha256: "7fe0f16078fb0bc808db3ae4d975f41bf7acfd16de7f13ae0ae6742c182a237b"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "0.1.0"
-  tuple:
-    dependency: transitive
-    description:
-      name: tuple
-      sha256: a97ce2013f240b2f3807bcbaf218765b6f301c3eff91092bcfa23a039e7dd151
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "2.0.2"
   typed_data:
     dependency: transitive
     description:
@@ -661,14 +572,6 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "3.1.6"
-  uuid:
-    dependency: transitive
-    description:
-      name: uuid
-      sha256: "9b129329f58692f6e6578329498a8fe9fbe98f090beb764ffbb8ee2eadd01dcd"
-      url: "https://pub.flutter-io.cn"
-    source: hosted
-    version: "4.6.0"
   vector_math:
     dependency: transitive
     description:
@@ -702,7 +605,7 @@ packages:
     source: hosted
     version: "1.0.1"
   web_socket_channel:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: web_socket_channel
       sha256: d645757fb0f4773d602444000a8131ff5d48c9e47adfe9772652dd1a4f2d45c8
