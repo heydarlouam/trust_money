@@ -212,18 +212,18 @@ class ProChartTopBar extends StatelessWidget {
                 child: Icon(typeIcon(pro.type), size: 22),
               ),
             ),
-            if (compact)
-              IconButton(
-                tooltip: 'Indicators',
-                icon: const Icon(Icons.functions),
-                onPressed: () => showIndicatorSheet(context, pro),
-              )
-            else
-              TextButton.icon(
-                onPressed: () => showIndicatorSheet(context, pro),
-                icon: const Icon(Icons.functions, size: 20),
-                label: const Text('Indicators'),
-              ),
+            // if (compact)
+            //   IconButton(
+            //     tooltip: 'Indicators',
+            //     icon: const Icon(Icons.functions),
+            //     onPressed: () => showIndicatorSheet(context, pro),
+            //   )
+            // else
+            //   TextButton.icon(
+            //     onPressed: () => showIndicatorSheet(context, pro),
+            //     icon: const Icon(Icons.functions, size: 20),
+            //     label: const Text('Indicators'),
+            //   ),
             const SizedBox(height: 24, child: VerticalDivider(width: 8)),
             IconButton(
               tooltip: 'Undo',

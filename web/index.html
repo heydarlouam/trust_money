@@ -31,8 +31,156 @@
 
   <title>trust_money</title>
   <link rel="manifest" href="manifest.json">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+  <script>
+    // Helper مینیمال برای ساخت HubConnection با `new`.
+    // dart:js_interop نمی‌تواند مستقیم سازنده کلاس JS را صدا بزند.
+    window.__trustMoneySignalR = {
+      current: null,
+      createConnection: function () {
+        var conn = new signalR.HubConnectionBuilder()
+          .withUrl('https://biquote.io/hubs/tick', {
+            withCredentials: false,
+            transports: signalR.HttpTransportType.WebSockets,
+            logger: console,
+            logMessageContent: true
+          })
+          .withAutomaticReconnect()
+          .build();
+        window.__trustMoneySignalR.current = conn;
+        // نرمال‌سازی: گاهی interop سمت Dart یک لایه اضافه می‌سازد
+        // ([[["SYM"]]] به‌جای [["SYM"]]). تا سطح درست باز می‌کنیم.
+        var origInvoke = conn.invoke.bind(conn);
+        conn.invoke = function (name) {
+          var args = Array.prototype.slice.call(arguments, 1);
+          if (name === 'Subscribe' || name === 'Unsubscribe') {
+            while (args.length === 1 && Array.isArray(args[0]) &&
+                   args[0].length === 1 && Array.isArray(args[0][0])) {
+              args = args[0];
+            }
+          }
+          return origInvoke.apply(conn, [name].concat(args));
+        };
+        return conn;
+      },
+      // هوک صرفاً برای تست دستی/تشخیصی: بستن اتصال فعلی تا
+      // باAutomaticReconnect دوباره وصل شود.
+      stopConnection: function () {
+        if (window.__trustMoneySignalR.current) {
+          return window.__trustMoneySignalR.current.stop();
+        }
+        return Promise.resolve();
+      }
+    };
+  </script>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #131722;
+    }
+    #splash {
+      position: fixed;
+      inset: 0;
+      background: #131722;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+    }
+    #splash img {
+      width: 240px;
+      height: auto;
+    }
+    #splash .splash-slogan {
+      color: #ffffff;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 18px;
+      font-weight: 600;
+      margin-top: 36px;
+      min-height: 26px;
+      letter-spacing: 0.3px;
+    }
+    #splash .splash-cursor {
+      opacity: 1;
+      animation: blink 0.9s steps(1) infinite;
+    }
+    @keyframes blink {
+      50% { opacity: 0; }
+    }
+    #splash .splash-bar {
+      width: 180px;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.25);
+      border-radius: 6px;
+      margin-top: 28px;
+      overflow: hidden;
+    }
+    #splash .splash-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: #ffffff;
+      border-radius: 6px;
+      animation: splashfill 4.2s ease-in-out infinite alternate;
+    }
+    @keyframes splashfill {
+      from { width: 0%; }
+      to { width: 100%; }
+    }
+  </style>
 </head>
-<body>
+<body style="background:#131722">
+  <div id="splash">
+    <img src="icons/Icon-512.png" alt="Trust Money">
+    <div class="splash-slogan">
+      <span id="splashText"></span><span class="splash-cursor" id="splashCursor">|</span>
+    </div>
+    <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+  </div>
   <script src="flutter_bootstrap.js" async></script>
+  <script>
+    // تایپ متوالی شعارها (مشابه اسپلش قبلی Flutter)
+    (function () {
+      var slogans = [
+        'Trade Smarter, Faster, Safer',
+        'Your Trusted CFD Broker',
+        'Real-Time Markets, Real Results',
+        'Precision Trading at Your Fingertips'
+      ];
+      var si = 0, ci = 0, typing = true;
+      var textEl = document.getElementById('splashText');
+      var cursorEl = document.getElementById('splashCursor');
+      function loop() {
+        var s = slogans[si];
+        if (typing) {
+          if (ci < s.length) {
+            ci++;
+            textEl.textContent = s.slice(0, ci);
+            setTimeout(loop, 45);
+          } else {
+            typing = false;
+            cursorEl.style.opacity = '0';
+            setTimeout(loop, 900);
+          }
+        } else {
+          si = (si + 1) % slogans.length;
+          ci = 0;
+          typing = true;
+          cursorEl.style.opacity = '1';
+          setTimeout(loop, 10);
+        }
+      }
+      setTimeout(loop, 100);
+    })();
+
+    // حذف اسپلش بعد از اولین فریم Flutter (یا پشتیبان)
+    function __removeSplash() {
+      var el = document.getElementById('splash');
+      if (el) el.remove();
+    }
+    window.addEventListener('flutter-first-frame', __removeSplash);
+    setTimeout(__removeSplash, 12000);
+  </script>
 </body>
 </html>

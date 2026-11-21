@@ -6,7 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:swm_chart/swm_chart.dart';
-import 'backend/biquote_stream.dart';
+import 'package:trust_money/app_toast.dart';
+import 'package:trust_money/biquote_stream.dart';
+import 'package:trust_money/order_model.dart';
+import 'package:uuid/uuid.dart';
 
 // ============================================================
 // ۱. مقداردهی اولیه Supabase
@@ -15,98 +18,35 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(
     url: 'https://qbnwvshmbulwznxifmpe.supabase.co',
-    anonKey: 'sb_publishable_77kaIpI7ern3_Nir1u8k1g_M7T6kmUo',
+    publishableKey: 'sb_publishable_77kaIpI7ern3_Nir1u8k1g_M7T6kmUo',
   );
   runApp(const MyApp());
 }
 
 final supabase = Supabase.instance.client;
 
-DateTime? _lastFeedPing;
-
-/// Pings the server-side price-feed edge function so market prices are
-/// fresh before any order RPC that needs a price (place/close). When
-/// [force] is true the 15s throttle is bypassed (used before submits).
-Future<void> pingPriceFeed({bool force = false}) async {
-  final user = supabase.auth.currentUser;
-  if (user == null) return;
-  final now = DateTime.now();
-  if (!force &&
-      _lastFeedPing != null &&
-      now.difference(_lastFeedPing!).inSeconds < 15) {
-    return;
+/// Maps known Supabase RPC errors to user-friendly messages.
+String orderErrorMessage(Object e, {String fallback = 'Error'}) {
+  final s = e.toString();
+  if (s.contains('Not authenticated')) return 'Please sign in to trade';
+  if (s.contains('Account is liquidated')) {
+    return 'Account is liquidated. Trading is disabled.';
   }
-  _lastFeedPing = now;
-  try {
-    // Use the Supabase client so auth headers are attached automatically.
-    await supabase.functions.invoke('price-feed');
-  } catch (e) {
-    debugPrint('pingPriceFeed failed: $e');
+  if (s.contains('Insufficient margin')) {
+    return 'Insufficient margin. Reduce your position size.';
   }
-}
-
-class OrderModel {
-  final String id;
-  final String userId;
-  final String symbol;
-  final String side;
-  final String orderType;
-  final double size;
-  final double entryPrice;
-  final double? exitPrice;
-  final double? takeProfit;
-  final double? stopLoss;
-  final String status;
-  final double? pnl;
-  final double commission;
-  final int leverage;
-  final double margin;
-  final DateTime createdAt;
-  final DateTime? closedAt;
-
-  OrderModel({
-    required this.id,
-    required this.userId,
-    required this.symbol,
-    required this.side,
-    required this.orderType,
-    required this.size,
-    required this.entryPrice,
-    this.exitPrice,
-    this.takeProfit,
-    this.stopLoss,
-    required this.status,
-    this.pnl,
-    required this.commission,
-    this.leverage = 1,
-    this.margin = 0,
-    required this.createdAt,
-    this.closedAt,
-  });
-
-  factory OrderModel.fromJson(Map<String, dynamic> json) {
-    return OrderModel(
-      id: json['id'],
-      userId: json['user_id'],
-      symbol: json['symbol'],
-      side: json['side'],
-      orderType: json['order_type'] ?? 'market',
-      size: (json['size'] as num).toDouble(),
-      entryPrice: (json['entry_price'] as num).toDouble(),
-      exitPrice: (json['exit_price'] as num?)?.toDouble(),
-      takeProfit: (json['take_profit'] as num?)?.toDouble(),
-      stopLoss: (json['stop_loss'] as num?)?.toDouble(),
-      status: json['status'],
-      pnl: (json['pnl'] as num?)?.toDouble(),
-      commission: (json['commission'] as num?)?.toDouble() ?? 0.0,
-      leverage: (json['leverage'] as num?)?.toInt() ?? 1,
-      margin: (json['margin'] as num?)?.toDouble() ?? 0,
-      createdAt: DateTime.parse(json['created_at']),
-      closedAt: json['closed_at'] != null
-          ? DateTime.parse(json['closed_at'])
-          : null,
-    );
+  if (s.contains('Insufficient commission')) {
+    return 'Insufficient balance for commission.';
   }
+  if (s.contains('No market price')) {
+    return 'Market price not available. Please try again.';
+  }
+  if (s.contains('Invalid pending price')) return 'Enter a valid price';
+  if (s.contains('Instrument not found')) return 'Unknown symbol.';
+  if (s.contains('Profile not found')) {
+    return 'Profile not found. Please contact support.';
+  }
+  return '$fallback: $e';
 }
 
 class HistoryScreen extends StatefulWidget {
@@ -120,17 +60,40 @@ class _HistoryScreenState extends State<HistoryScreen> {
   bool _loading = true;
   String _timeFilter = 'all'; // all | today | week | month | threemonths
   RealtimeChannel? _realtimeChannel;
+  bool _loggedIn = false;
+  StreamSubscription<AuthState>? _authSub;
 
   @override
   void initState() {
     super.initState();
-    _loadOrders();
-    _setupRealtime();
+    _loggedIn = supabase.auth.currentSession != null;
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      if (!mounted) return;
+      final hasSession = auth.session != null;
+      if (hasSession == _loggedIn) return;
+      setState(() => _loggedIn = hasSession);
+      if (hasSession) {
+        _loadOrders();
+        _setupRealtime();
+      } else {
+        _realtimeChannel?.unsubscribe();
+        _realtimeChannel = null;
+        setState(() {
+          _orders = [];
+          _loading = false;
+        });
+      }
+    });
+    if (_loggedIn) {
+      _loadOrders();
+      _setupRealtime();
+    }
   }
 
   @override
   void dispose() {
     _realtimeChannel?.unsubscribe();
+    _authSub?.cancel();
     super.dispose();
   }
 
@@ -149,6 +112,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _loadOrders() async {
+    if (supabase.auth.currentUser == null) {
+      setState(() {
+        _orders = [];
+        _loading = false;
+      });
+      return;
+    }
     setState(() => _loading = true);
     try {
       final res = await supabase.rpc('get_orders', params: {'p_status': null});
@@ -183,14 +153,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
     if (confirmed == true) {
       try {
-        await pingPriceFeed(force: true);
         await supabase.rpc('close_order', params: {'p_order_id': order.id});
+        if (mounted) {
+          showTopToast(context, 'Close request sent to engine', ok: true);
+        }
         _loadOrders();
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          showTopToast(context, orderErrorMessage(e));
         }
       }
     }
@@ -202,9 +172,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       _loadOrders();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showTopToast(context, orderErrorMessage(e));
       }
     }
   }
@@ -269,9 +237,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _loadOrders();
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-          );
+          showTopToast(context, orderErrorMessage(e));
         }
       }
     }
@@ -293,6 +259,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
     const upColor = Color(0xFF26A69A);
     const downColor = Color(0xFFEF5350);
 
+    if (!_loggedIn) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('History')),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_outline, size: 48, color: Colors.white24),
+              const SizedBox(height: 16),
+              const Text(
+                'Please sign in to view your order history',
+                style: TextStyle(color: Colors.white70, fontSize: 15),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('History')),
       body: Column(
@@ -326,10 +311,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
             child: Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: Theme.of(
-                  context,
-                ).colorScheme.primary.withValues(alpha: 0.06),
+                color: kCardColor,
                 borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kBorderColor),
               ),
               child: Row(
                 children: [
@@ -338,10 +322,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     children: [
                       Text(
                         'Total profit',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade600,
-                        ),
+                        style: TextStyle(fontSize: 12, color: kGreyText),
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -360,10 +341,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   else
                     Text(
                       '${visible.length} trades',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.grey.shade600,
-                      ),
+                      style: TextStyle(fontSize: 12, color: kGreyText),
                     ),
                 ],
               ),
@@ -399,7 +377,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               vertical: 1,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.grey.withValues(alpha: 0.15),
+                              color: kGreyText.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -459,7 +437,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     _fmtDate(o.createdAt),
                                     style: TextStyle(
                                       fontSize: 11,
-                                      color: Colors.grey.shade500,
+                                      color: kGreyText,
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -494,9 +472,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${o.entryPrice.toStringAsFixed(2)} → ${o.exitPrice?.toStringAsFixed(2) ?? (o.status == 'open' ? 'open' : '---')}',
+                                '${o.status == 'pending' ? (o.pendingPrice?.toStringAsFixed(2) ?? '—') : (o.entryPrice?.toStringAsFixed(2) ?? '—')} → ${o.exitPrice?.toStringAsFixed(2) ?? (o.status == 'open' ? 'open' : '---')}',
                                 style: TextStyle(
-                                  color: Colors.grey.shade600,
+                                  color: kGreyText,
                                   fontSize: 12,
                                 ),
                               ),
@@ -514,7 +492,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   ),
                                   const Spacer(),
                                   Text(
-                                    'Lev ×${o.leverage} • Margin: \$${o.margin.toStringAsFixed(2)}',
+                                    'Lev ×${o.leverage} • Commission: \$${o.commission.toStringAsFixed(2)}',
                                     style: const TextStyle(fontSize: 11),
                                   ),
                                 ],
@@ -562,16 +540,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  bool _matchesTime(DateTime t, DateTime now) {
+  bool _matchesTime(DateTime? t, DateTime now) {
     switch (_timeFilter) {
       case 'today':
-        return t.year == now.year && t.month == now.month && t.day == now.day;
+        return t != null &&
+            t.year == now.year &&
+            t.month == now.month &&
+            t.day == now.day;
       case 'week':
-        return !t.isBefore(now.subtract(const Duration(days: 7)));
+        return t != null && !t.isBefore(now.subtract(const Duration(days: 7)));
       case 'month':
-        return !t.isBefore(DateTime(now.year, now.month, 1));
+        return t != null && !t.isBefore(DateTime(now.year, now.month, 1));
       case 'threemonths':
-        return !t.isBefore(DateTime(now.year, now.month - 2, 1));
+        return t != null && !t.isBefore(DateTime(now.year, now.month - 2, 1));
       default:
         return true;
     }
@@ -583,11 +564,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
       'XAGUSD': 'SILVER',
       'BTCUSD': 'BITCOIN',
       'ETHUSD': 'ETHEREUM',
+      'EURUSD': 'EUR/USD',
+      'GBPUSD': 'GBP/USD',
+      'UKOIL': 'BRENT OIL',
+      'USOIL': 'WTI OIL',
+      'US30': 'DOW JONES',
     };
     return map[symbol] ?? symbol;
   }
 
-  String _fmtDate(DateTime dt) {
+  String _fmtDate(DateTime? dt) {
+    if (dt == null) return '—';
     const months = [
       'Jan',
       'Feb',
@@ -633,57 +620,61 @@ class Asset {
 const List<Asset> kAssets = [
   Asset(
     symbol: 'XAUUSD',
-    displayName: 'طلا',
+    displayName: 'Gold',
     shortName: 'XAU',
-    imageUrl:
-        'https://upload.wikimedia.org/wikipedia/commons/0/07/Gold_bar.png',
+    imageUrl: 'https://file.trendofx.com/broker/img/xauusd12.png',
     icon: Icons.monetization_on,
     color: Color(0xFFFFC107),
   ),
   Asset(
     symbol: 'XAGUSD',
-    displayName: 'نقره',
+    displayName: 'Silver',
     shortName: 'XAG',
-    imageUrl:
-        'https://upload.wikimedia.org/wikipedia/commons/a/a1/Chip_silver_bullion_bar.jpg',
+    imageUrl: 'https://file.trendofx.com/broker/img/xagusd3.png',
     icon: Icons.circle,
     color: Color(0xFFB0BEC5),
   ),
   Asset(
+    symbol: 'US30',
+    displayName: 'Dow Jones',
+    shortName: 'US30',
+    imageUrl: 'https://file.trendofx.com/broker/img/us30.png',
+    icon: Icons.trending_up,
+    color: Color(0xFF1565C0),
+  ),
+  Asset(
     symbol: 'BTCUSD',
-    displayName: 'بیت‌کوین',
+    displayName: 'Bitcoin',
     shortName: 'BTC',
     imageUrl:
-        'https://coin-images.coingecko.com/coins/images/1/large/bitcoin.png?1696501400',
+        'https://fa.trendo.com/wp-content/webp-express/webp-images/uploads/2026/06/bitcoin3-1.png.webp',
     icon: Icons.currency_bitcoin,
     color: Color(0xFFF7931A),
   ),
   Asset(
+    symbol: 'UKOIL',
+    displayName: 'Brent Crude',
+    shortName: 'BRENT',
+    imageUrl: 'https://file.trendofx.com/broker/img/ukousd.png',
+    icon: Icons.local_gas_station,
+    color: Color(0xFF2E7D32),
+  ),
+  Asset(
+    symbol: 'USOIL',
+    displayName: 'WTI Crude',
+    shortName: 'WTI',
+    imageUrl: 'https://file.trendofx.com/broker/img/usousd.png',
+    icon: Icons.local_gas_station,
+    color: Color(0xFF1B5E20),
+  ),
+
+  Asset(
     symbol: 'ETHUSD',
-    displayName: 'اتریوم',
+    displayName: 'Ethereum',
     shortName: 'ETH',
-    imageUrl:
-        'https://coin-images.coingecko.com/coins/images/279/large/ethereum.png?1696501628',
-    icon: Icons.diamond,
+    imageUrl: 'https://file.trendofx.com/broker/img/ethusd.png',
+    icon: Icons.circle,
     color: Color(0xFF627EEA),
-  ),
-  Asset(
-    symbol: 'EURUSD',
-    displayName: 'یورو / دلار',
-    shortName: 'EUR',
-    imageUrl: 'https://flagcdn.io/4x3/64/eu.png',
-    quoteImageUrl: 'https://flagcdn.io/4x3/64/us.png',
-    icon: Icons.euro,
-    color: Color(0xFF1976D2),
-  ),
-  Asset(
-    symbol: 'GBPUSD',
-    displayName: 'پوند / دلار',
-    shortName: 'GBP',
-    imageUrl: 'https://flagcdn.io/4x3/64/gb.png',
-    quoteImageUrl: 'https://flagcdn.io/4x3/64/us.png',
-    icon: Icons.currency_pound,
-    color: Color(0xFF388E3C),
   ),
 ];
 
@@ -701,8 +692,52 @@ final AssetSelection selection = AssetSelection();
 
 int pricePrecision(String symbol) => switch (symbol) {
   'EURUSD' || 'GBPUSD' => 5,
+  'UKOIL' || 'USOIL' => 3,
+  'US30' => 2,
   _ => 2,
 };
+
+/// مشخصات معامله هر نماد — مطابق جدول `instruments` در Supabase.
+class InstrumentSpec {
+  const InstrumentSpec({required this.minSize, required this.stepSize});
+  final double minSize;
+  final double stepSize;
+}
+
+const Map<String, InstrumentSpec> kInstrumentSpecs = {
+  'BTCUSD': InstrumentSpec(minSize: 0.0001, stepSize: 0.0001),
+  'ETHUSD': InstrumentSpec(minSize: 0.001, stepSize: 0.001),
+  'UKOIL': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
+  'US30': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
+  'USOIL': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
+  'XAGUSD': InstrumentSpec(minSize: 0.1, stepSize: 0.1),
+  'XAUUSD': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
+};
+
+InstrumentSpec instrumentSpecFor(String symbol) =>
+    kInstrumentSpecs[symbol] ??
+    const InstrumentSpec(minSize: 0.01, stepSize: 0.01);
+
+/// تعداد رقم اعشار لازم برای نمایش اندازه سفارش بر اساس گام نماد.
+int decimalsForStep(double step) {
+  final s = step.toString();
+  final i = s.indexOf('.');
+  return i < 0 ? 0 : s.length - i - 1;
+}
+
+/// کمیسیون تخمینی برای نمایش در UI — هماهنگ با فرمول سرور order_commission:
+/// (size / 0.01) × 0.40
+double commissionEstimate(double lots) => (lots / 0.01) * 0.40;
+
+// رنگ‌های تم تیره Trendo — هماهنگ با صفحه پوزیشن
+const kBgColor = Color(0xFF131722);
+const kCardColor = Color(0xFF1E222D);
+const kBorderColor = Color(0xFF2A2E39);
+const kTextColor = Colors.white;
+const kGreyText = Color(0xFF787B86);
+
+// لوریج ثابت سیستم — همه سفارش‌ها با این لوریج ثبت می‌شوند
+const int kDefaultLeverage = 300;
 
 PriceFormat priceFormatFor(String symbol) {
   final p = pricePrecision(symbol);
@@ -849,16 +884,29 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Trust Money',
       debugShowCheckedModeBanner: false,
+      themeMode: ThemeMode.dark,
       theme: ThemeData(
+        brightness: Brightness.dark,
         colorScheme: ColorScheme.fromSeed(
           seedColor: Colors.red,
+          brightness: Brightness.dark,
           primary: Colors.red.shade700,
+          onPrimary: Colors.white,
+          surface: kCardColor,
+          onSurface: kTextColor,
+          surfaceContainerLowest: kBgColor,
+          surfaceContainerLow: kCardColor,
+          surfaceContainer: kCardColor,
+          surfaceContainerHigh: kCardColor,
+          surfaceContainerHighest: kBorderColor,
         ),
         useMaterial3: true,
-        scaffoldBackgroundColor: Colors.white,
-        appBarTheme: AppBarTheme(
-          backgroundColor: Colors.red.shade700,
+        scaffoldBackgroundColor: kBgColor,
+        canvasColor: kBgColor,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: kBgColor,
           foregroundColor: Colors.white,
+          elevation: 0,
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
@@ -869,11 +917,37 @@ class MyApp extends StatelessWidget {
             ),
           ),
         ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white,
+            side: const BorderSide(color: Color(0x33FFFFFF)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+        chipTheme: ChipThemeData(
+          backgroundColor: kCardColor,
+          selectedColor: Colors.red.shade700,
+          side: const BorderSide(color: kBorderColor),
+          labelStyle: const TextStyle(color: kTextColor),
+          secondaryLabelStyle: const TextStyle(color: Colors.white),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
         inputDecorationTheme: InputDecorationTheme(
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          filled: true,
+          fillColor: kCardColor,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: kBorderColor),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: kBorderColor),
+          ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.red.shade700, width: 2),
+            borderSide: const BorderSide(color: Colors.red, width: 2),
           ),
           prefixIconColor: Colors.red.shade700,
         ),
@@ -891,6 +965,29 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
+  bool _loggedIn = false;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _loggedIn = supabase.auth.currentSession != null;
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      final loggedIn = auth.session != null;
+      if (loggedIn == _loggedIn) return;
+      setState(() {
+        _loggedIn = loggedIn;
+        // پس از خروج، اگر کاربر در بخش محدود بود، به پروفایل (ورود) برمی‌گردد
+        if (!loggedIn && _tab >= 3) _tab = 5;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -908,7 +1005,22 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
+        onDestinationSelected: (i) {
+          // بدون ورود، هر بخش محدود به پروفایل (صفحه ورود/ثبت‌نام) هدایت
+          // می‌شود؛ تب‌ها غیرفعال نیستند و دیده می‌شوند.
+          if (!_loggedIn && i >= 3) {
+            if (i != 5) {
+              showTopToast(
+                context,
+                'Please sign in to access this section',
+                info: true,
+              );
+            }
+            setState(() => _tab = 5);
+            return;
+          }
+          setState(() => _tab = i);
+        },
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.candlestick_chart),
@@ -949,10 +1061,17 @@ class _PositionsScreenState extends State<PositionsScreen> {
   String? _summaryError;
   List<OrderModel> _myOrders = [];
   final Map<String, double?> _livePrices = {};
+  final Map<String, String> _marketStates = {};
+  // آخرین زمان دریافت tick به تفکیک نماد — برای گیت «قیمت تازه»
+  final Map<String, DateTime> _lastTickAt = {};
+  // اندازه قرارداد (contract_size) هر نماد از جدول instruments — برای محاسبه PnL
+  final Map<String, double> _contractSizes = {};
   DateTime? _lastFetch;
   Timer? _timer;
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
+  StreamSubscription<AuthState>? _authSub;
+  RealtimeChannel? _ordersChannel;
 
   // رنگ‌های تم ترندو
   static const Color bgColor = Color(0xFF131722);
@@ -963,23 +1082,99 @@ class _PositionsScreenState extends State<PositionsScreen> {
   static const Color green = Color(0xFF26A69A);
   static const Color red = Color(0xFFEF5350);
 
-  int _precisionFor(String symbol) =>
-      (symbol == 'XAUUSD' || symbol == 'XAGUSD') ? 2 : 0;
+  int _precisionFor(String symbol) => switch (symbol) {
+    'EURUSD' || 'GBPUSD' => 5,
+    'UKOIL' || 'USOIL' => 3,
+    _ => 2,
+  };
 
   @override
   void initState() {
     super.initState();
-    _refresh().then((_) => _connectStream());
+    final signedIn = supabase.auth.currentSession != null;
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      if (!mounted) return;
+      if (auth.session != null) {
+        _refresh();
+        _connectStream();
+        _loadInstruments();
+        _setupRealtimeOrders();
+      } else {
+        setState(() {
+          _summary = null;
+          _summaryError = null;
+          _myOrders = [];
+          _contractSizes.clear();
+          _livePrices.clear();
+          _marketStates.clear();
+          _lastTickAt.clear();
+        });
+      }
+    });
+    if (signedIn) {
+      _refresh().then((_) => _connectStream());
+      _loadInstruments();
+      _setupRealtimeOrders();
+    }
     _timer = Timer.periodic(
       const Duration(seconds: 6),
       (_) => _refreshThrottled(),
     );
   }
 
+  /// بارگذاری اندازه قرارداد نمادها از جدول instruments برای محاسبه PnL
+  Future<void> _loadInstruments() async {
+    if (supabase.auth.currentUser == null) return;
+    try {
+      final res = await supabase
+          .from('instruments')
+          .select('symbol, contract_size');
+      if (!mounted) return;
+      final Map<String, double> sizes = {};
+      for (final row in res as List) {
+        final map = row as Map;
+        final sym = map['symbol'] as String?;
+        final cs = (map['contract_size'] as num?)?.toDouble();
+        if (sym != null && cs != null && cs > 0) sizes[sym] = cs;
+      }
+      setState(() => _contractSizes.addAll(sizes));
+    } catch (e) {
+      debugPrint('_loadInstruments failed: $e');
+    }
+  }
+
+  /// اشتراک realtime روی جدول orders کاربر — به‌روزرسانی بلافاصلهٔ UI
+  /// پس از هر تغییری که موتور Python در سفارش‌ها ایجاد می‌کند.
+  void _setupRealtimeOrders() {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    _ordersChannel?.unsubscribe();
+    _ordersChannel = supabase
+        .channel('public:orders:${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            if (!mounted) return;
+            _loadMyOrders();
+            _loadSummary();
+          },
+        )
+        .subscribe();
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
     _tickSub?.cancel();
+    _authSub?.cancel();
+    _ordersChannel?.unsubscribe();
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     super.dispose();
@@ -994,6 +1189,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _refresh() async {
+    if (supabase.auth.currentUser == null) return;
     await Future.wait([_loadSummary(), _loadMyOrders()]);
     // Live prices now come from WebSocket.
   }
@@ -1012,75 +1208,69 @@ class _PositionsScreenState extends State<PositionsScreen> {
       } else {
         row = null;
       }
-      setState(() {
-        _summary = row;
-        _summaryError = null;
-      });
+      if (row != null) {
+        setState(() {
+          _summary = row;
+          _summaryError = null;
+        });
+      } else {
+        await _fallbackSummary(user.id);
+      }
     } catch (e) {
       debugPrint('_loadSummary failed: $e');
       if (!retried) {
-        try {
-          await pingPriceFeed(force: true);
-        } catch (_) {}
         await Future.delayed(const Duration(milliseconds: 700));
         await _loadSummary(retried: true);
       } else {
         await _fallbackSummary(user.id);
         if (mounted) {
           setState(
-            () => _summaryError = 'Summary error — local estimate shown: $e',
+            () => _summaryError =
+                'Summary unavailable — showing cached server data: $e',
           );
         }
       }
     }
   }
 
-  /// Safety net: if the get_account_summary RPC fails (e.g. stale or
-  /// wrong server version), compute the same metrics client-side from
-  /// the profile balance and the already-loaded orders.
+  /// Safety net: اگر get_account_summary در دسترس نباشد، مقادیر کش‌شدهٔ
+  /// موتور را از ردیف profile می‌خوانیم. هیچ محاسبهٔ client-side انجام
+  /// نمی‌شود — PnL/balance/margin مرجع موتور Python هستند.
   Future<void> _fallbackSummary(String userId) async {
     try {
       final prof = await supabase
           .from('profiles')
-          .select('balance')
+          .select(
+            'balance, liquidated, equity, used_margin, free_margin, '
+            'margin_level',
+          )
           .eq('id', userId)
           .single();
-      final bal = (prof['balance'] as num?)?.toDouble() ?? 0;
-
-      double used = 0;
-      int openCount = 0;
-      int pendingCount = 0;
-      for (final o in _myOrders) {
-        if (o.status == 'open' || o.status == 'pending') {
-          used += o.margin;
-          if (o.status == 'open') {
-            openCount++;
-          } else {
-            pendingCount++;
-          }
-        }
-      }
-
-      double pnl = 0;
-      for (final o in _myOrders.where((o) => o.status == 'open')) {
-        pnl += _livePnl(o) ?? 0;
-      }
-
-      final equity = bal + pnl;
       if (!mounted) return;
       setState(
         () => _summary = {
-          'balance': bal,
-          'equity': equity,
-          'used_margin': used,
-          'free_margin': equity - used,
-          'margin_level': used > 0 ? equity / used : null,
-          'open_count': openCount,
-          'pending_count': pendingCount,
+          'balance': prof['balance'],
+          'equity': prof['equity'],
+          'used_margin': prof['used_margin'],
+          'free_margin': prof['free_margin'],
+          'margin_level': prof['margin_level'],
+          'liquidated': prof['liquidated'] == true,
         },
       );
     } catch (e) {
       debugPrint('_fallbackSummary failed: $e');
+      if (!mounted) return;
+      setState(
+        () => _summary = {
+          'balance': null,
+          'equity': null,
+          'used_margin': null,
+          'free_margin': null,
+          'margin_level': null,
+          'floating_pnl': null,
+          'liquidated': false,
+        },
+      );
     }
   }
 
@@ -1106,7 +1296,6 @@ class _PositionsScreenState extends State<PositionsScreen> {
     } catch (e) {
       debugPrint('_loadMyOrders failed: $e');
       if (!retried) {
-        await pingPriceFeed(force: true);
         await Future.delayed(const Duration(milliseconds: 700));
         await _loadMyOrders(retried: true);
       }
@@ -1114,17 +1303,28 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _connectStream() async {
+    if (supabase.auth.currentUser == null) return;
     try {
+      _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen((tick) {
         final symbol = tick['symbol'] as String?;
         if (symbol == null) return;
+        final state = tick['marketState'] as String?;
+        if (state != null) {
+          _marketStates[symbol] = state;
+        } else if (tick['stale'] == true) {
+          _marketStates[symbol] = 'closed';
+        }
         final mid =
             (tick['mid'] as num?)?.toDouble() ??
             (((tick['bid'] as num?)?.toDouble() ?? 0) +
                     ((tick['ask'] as num?)?.toDouble() ?? 0)) /
                 2;
-        if (mid > 0 && mounted) {
-          setState(() => _livePrices[symbol] = mid);
+        if (mid > 0) {
+          _lastTickAt[symbol] = DateTime.now();
+          if (mounted) {
+            setState(() => _livePrices[symbol] = mid);
+          }
         }
       });
       await _stream.connect();
@@ -1139,25 +1339,24 @@ class _PositionsScreenState extends State<PositionsScreen> {
     }
   }
 
-  double? _livePnl(OrderModel o) {
-    if (o.status != 'open') return o.pnl;
-    final last = _livePrices[o.symbol];
-    if (last == null) return o.pnl;
+  // PnL نمایشی صرفاً از سمت سرور (ردیف profile یا سفارش) می‌آید؛
+  // هیچ محاسبهٔ client-side نباید وجود داشته باشد.
 
-    // ضریب قرارداد: طلا و نقره 100، بقیه 1
-    final contract = (o.symbol == 'XAUUSD' || o.symbol == 'XAGUSD')
-        ? 100.0
-        : 1.0;
+  static const Duration _maxTickAge = Duration(seconds: 5);
 
-    final diff = o.side == 'buy'
-        ? (last - o.entryPrice)
-        : (o.entryPrice - last);
-    return diff * o.size * contract;
+  /// قیمت تنها زمانی «زنده» محسوب می‌شود که اخیراً tick دریافت شده باشد.
+  bool _isFresh(String symbol) {
+    final t = _lastTickAt[symbol];
+    return t != null && DateTime.now().difference(t) < _maxTickAge;
   }
+
+  bool _canTrade(String symbol) =>
+      _marketStates[symbol] != 'closed' && _isFresh(symbol);
 
   String _fmtNum(double? v) => v == null ? '0.00' : v.toStringAsFixed(2);
 
-  String _fmtDateTime(DateTime dt) {
+  String _fmtDateTime(DateTime? dt) {
+    if (dt == null) return '—';
     const months = [
       'Jan',
       'Feb',
@@ -1182,12 +1381,34 @@ class _PositionsScreenState extends State<PositionsScreen> {
       'XAGUSD': 'SILVER',
       'BTCUSD': 'BITCOIN',
       'ETHUSD': 'ETHEREUM',
+      'EURUSD': 'EUR/USD',
+      'GBPUSD': 'GBP/USD',
+      'UKOIL': 'BRENT OIL',
+      'USOIL': 'WTI OIL',
+      'US30': 'DOW JONES',
     };
     return map[symbol] ?? symbol;
   }
 
   Future<void> _closeAllPositions() async {
-    final openCount = _myOrders.where((o) => o.status == 'open').length;
+    if (_summary?['liquidated'] == true) {
+      showTopToast(context, 'Account is liquidated. Trading is disabled.');
+      return;
+    }
+    final openOrders = _myOrders.where((o) => o.status == 'open').toList();
+    final closedSymbols = openOrders
+        .where((o) => !_canTrade(o.symbol))
+        .map((o) => o.symbol)
+        .toSet();
+    if (closedSymbols.isNotEmpty) {
+      showTopToast(
+        context,
+        'Cannot close ${closedSymbols.join(', ')} — market(s) closed',
+        info: true,
+      );
+      return;
+    }
+    final openCount = openOrders.length;
     if (openCount == 0) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1198,7 +1419,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           style: TextStyle(color: textColor),
         ),
         content: Text(
-          'Close $openCount open position(s) at current market price?',
+          'Close $openCount open position(s)? Each will be sent to the engine.',
           style: const TextStyle(color: textColor),
         ),
         actions: [
@@ -1215,28 +1436,31 @@ class _PositionsScreenState extends State<PositionsScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    try {
-      await pingPriceFeed(force: true);
-      await supabase.rpc('close_all_positions');
-      await _refresh();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('All positions closed'),
-            backgroundColor: green,
-          ),
-        );
+
+    // فقط درخواست بستن دستی برای هر پوزیشن open ارسال می‌شود؛
+    // موتور Python واقعاً می‌بندد. هیچ منطق اجرایی در Flutter نیست.
+    for (final o in openOrders) {
+      try {
+        await supabase.rpc('close_order', params: {'p_order_id': o.id});
+      } catch (e) {
+        if (mounted) showTopToast(context, 'Error closing ${o.symbol}: $e');
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: red),
-        );
-      }
+    }
+    await _refresh();
+    if (mounted) {
+      showTopToast(context, 'Close requests sent to engine', ok: true);
     }
   }
 
   Future<void> _closeMyPosition(OrderModel order) async {
+    if (_summary?['liquidated'] == true) {
+      showTopToast(context, 'Account is liquidated. Trading is disabled.');
+      return;
+    }
+    if (!_canTrade(order.symbol)) {
+      showTopToast(context, 'Market is closed for ${order.symbol}', info: true);
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1264,14 +1488,14 @@ class _PositionsScreenState extends State<PositionsScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await pingPriceFeed(force: true);
       await supabase.rpc('close_order', params: {'p_order_id': order.id});
+      if (mounted) {
+        showTopToast(context, 'Close request sent to engine', ok: true);
+      }
       await _refresh();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: red),
-        );
+        showTopToast(context, orderErrorMessage(e));
       }
     }
   }
@@ -1282,9 +1506,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       await _refresh();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: red),
-        );
+        showTopToast(context, orderErrorMessage(e));
       }
     }
   }
@@ -1409,7 +1631,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
                     _infoRow('ID', order.id.substring(0, 8), textColor),
                     _infoRow(
                       'Opened at',
-                      order.entryPrice.toStringAsFixed(precision),
+                      order.entryPrice?.toStringAsFixed(precision) ?? '—',
                       textColor,
                     ),
                     _infoRow(
@@ -1491,9 +1713,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       await _refresh();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: red),
-        );
+        showTopToast(context, orderErrorMessage(e));
       }
     }
   }
@@ -1525,7 +1745,15 @@ class _PositionsScreenState extends State<PositionsScreen> {
   Widget _positionCard(OrderModel o) {
     final precision = _precisionFor(o.symbol);
     final isOpen = o.status == 'open';
-    final pnl = isOpen ? _livePnl(o) : o.pnl;
+    final isPending = o.status == 'pending';
+    // برای سفارش‌های pending که entry_price/A 0 است، pending_price نمایش داده
+    // می‌شود؛ در غیر این صورت entry_price (مقدار واقعی ذخیره‌شده).
+    final displayPrice = isPending
+        ? (o.pendingPrice?.toStringAsFixed(precision) ?? '—')
+        : (o.entryPrice?.toStringAsFixed(precision) ?? '—');
+    // PnL هر کارت فقط از داده همان سفارش خوانده می‌شود؛ floating_pnl حساب
+    // تجمیعی است و نباید به هر موقعیت نسبت داده شود.
+    final pnl = o.pnl;
     final up = pnl != null && pnl >= 0;
     final pnlColor = up ? green : red;
     final last = _livePrices[o.symbol];
@@ -1586,7 +1814,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           Row(
             children: [
               Text(
-                o.entryPrice.toStringAsFixed(precision),
+                displayPrice,
                 style: const TextStyle(fontSize: 12, color: textColor),
               ),
               const Padding(
@@ -1618,6 +1846,12 @@ class _PositionsScreenState extends State<PositionsScreen> {
               ],
             ],
           ),
+          const SizedBox(height: 6),
+          Text(
+            'Commission: \$${o.commission.toStringAsFixed(2)} • Margin: '
+            '\$${o.margin.toStringAsFixed(2)}',
+            style: const TextStyle(fontSize: 11, color: greyText),
+          ),
           const SizedBox(height: 10),
           const Divider(height: 1, color: borderColor),
           const SizedBox(height: 8),
@@ -1629,7 +1863,10 @@ class _PositionsScreenState extends State<PositionsScreen> {
               ),
               const Spacer(),
               if (isOpen) ...[
-                _actionBtn('CLOSE', red, () => _closeMyPosition(o)),
+                if (_canTrade(o.symbol))
+                  _actionBtn('CLOSE', red, () => _closeMyPosition(o))
+                else
+                  _actionBtn('MARKET CLOSED', greyText, () {}),
                 const SizedBox(width: 8),
                 _actionBtn('EDIT', greyText, () => _editMyOrder(o)),
               ] else ...[
@@ -1756,6 +1993,37 @@ class _PositionsScreenState extends State<PositionsScreen> {
                         child: Text(
                           _summaryError!,
                           style: const TextStyle(color: red, fontSize: 11),
+                        ),
+                      ),
+                    if (s?['liquidated'] == true)
+                      Container(
+                        margin: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: red.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: red.withValues(alpha: 0.6)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              color: red,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Account liquidated: all positions were closed '
+                                'and balance is \$0. Trading is disabled.',
+                                style: TextStyle(
+                                  color: red,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                   ],
@@ -2218,18 +2486,20 @@ class _ProfilePageState extends State<ProfilePage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.red.shade50,
+                        color: Colors.red.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.red.shade200),
+                        border: Border.all(
+                          color: Colors.red.withValues(alpha: 0.5),
+                        ),
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.error_outline, color: Colors.red.shade700),
+                          Icon(Icons.error_outline, color: Colors.red.shade300),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               _error!,
-                              style: TextStyle(color: Colors.red.shade900),
+                              style: TextStyle(color: Colors.red.shade200),
                             ),
                           ),
                           IconButton(
@@ -2245,21 +2515,23 @@ class _ProfilePageState extends State<ProfilePage> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.green.shade50,
+                        color: Colors.green.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.green.shade200),
+                        border: Border.all(
+                          color: Colors.green.withValues(alpha: 0.5),
+                        ),
                       ),
                       child: Row(
                         children: [
                           Icon(
                             Icons.check_circle,
-                            color: Colors.green.shade700,
+                            color: Colors.green.shade300,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               _successMessage!,
-                              style: TextStyle(color: Colors.green.shade900),
+                              style: TextStyle(color: Colors.green.shade200),
                             ),
                           ),
                         ],
@@ -2270,11 +2542,11 @@ class _ProfilePageState extends State<ProfilePage> {
                   Center(
                     child: CircleAvatar(
                       radius: 48,
-                      backgroundColor: Colors.red.shade100,
+                      backgroundColor: Colors.red.shade700,
                       child: Text(
                         _initials(_profile?['full_name']),
                         style: theme.textTheme.headlineMedium?.copyWith(
-                          color: Colors.red.shade700,
+                          color: Colors.white,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -2285,7 +2557,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     child: Text(
                       user?.email ?? '',
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: Colors.grey.shade600,
+                        color: kGreyText,
                       ),
                     ),
                   ),
@@ -2392,7 +2664,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         _formatBalance(_profile?['balance']),
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.bold,
-                          color: Colors.red.shade700,
+                          color: Colors.red.shade400,
                         ),
                       ),
                     ),
@@ -2555,8 +2827,8 @@ class _ProfilePageState extends State<ProfilePage> {
                     label: const Text('Sign Out'),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      foregroundColor: Colors.red.shade700,
-                      side: BorderSide(color: Colors.red.shade700),
+                      foregroundColor: Colors.red.shade400,
+                      side: BorderSide(color: Colors.red.shade400),
                     ),
                   ),
                 ],
@@ -2654,9 +2926,7 @@ class _ProfilePageState extends State<ProfilePage> {
       _loadUsers();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+        showTopToast(context, 'Error: $e');
       }
     }
   }
@@ -2687,11 +2957,11 @@ class _ProfilePageState extends State<ProfilePage> {
   Color? _roleColor(dynamic role) {
     switch (role) {
       case 'admin':
-        return Colors.red.shade200;
+        return Colors.red.shade800;
       case 'deputy':
-        return Colors.orange.shade200;
+        return Colors.orange.shade800;
       default:
-        return Colors.blue.shade100;
+        return Colors.blue.shade800;
     }
   }
 }
@@ -2708,17 +2978,12 @@ class TradingScreen extends StatefulWidget {
 class _TradingScreenState extends State<TradingScreen> {
   static const _up = Color(0xFF26A69A);
   static const _down = Color(0xFFEF5350);
-  static const _intervalLabel = '5m';
+  String _intervalLabel = '5m';
 
   late final ChartController _chart;
   late SeriesApi _main;
-  late final LineSeriesApi _sma;
-  late final HistogramSeriesApi _volume;
-  late final LineSeriesApi _rsi;
-  late SeriesMarkersPlugin _markers;
 
   final List<CandlestickData> _bars = [];
-  final List<HistogramData> _volumes = [];
   Timer? _timer;
   bool _loading = true;
   int _loadId = 0;
@@ -2728,6 +2993,8 @@ class _TradingScreenState extends State<TradingScreen> {
   PriceScaleMode _mode = PriceScaleMode.normal;
   bool? _dark;
   double? _balance;
+  bool _liquidated = false;
+  bool _submitting = false;
   final _sizeCtrl = TextEditingController(text: '0.00');
   final _priceCtrl = TextEditingController(text: '0.00');
   final _tpCtrl = TextEditingController(text: '0.00');
@@ -2735,9 +3002,18 @@ class _TradingScreenState extends State<TradingScreen> {
   String _orderType = 'market';
   bool _showOrderPanel = false;
   final Map<String, double?> _livePrices = {};
+  final Map<String, String> _marketStates = {};
+  // آخرین زمان دریافت tick به تفکیک نماد — برای گیت «قیمت تازه»
+  final Map<String, DateTime> _lastTickAt = {};
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
   String? _subscribedSymbol;
+  List<OrderModel> _myOrders = [];
+  final List<PriceLineApi> _priceLines = []; // خطوطی که باید پاک شوند
+  SeriesMarkersPlugin? _historyMarkers; // markers تاریخچه
+  // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
+  RealtimeChannel? _profileChannel;
+  StreamSubscription<AuthState>? _authSub;
 
   num? _hoveredTime;
 
@@ -2755,71 +3031,39 @@ class _TradingScreenState extends State<TradingScreen> {
       ),
     );
     _main = _createMain(_type);
-    _sma = _chart.addLineSeries(
-      const LineSeriesOptions(
-        color: Color(0xFFFF9800),
-        lineWidth: 1,
-        lastValueVisible: false,
-        priceLineVisible: false,
-        crosshairMarkerVisible: false,
-        title: 'SMA 20',
-      ),
-    );
-    _volume = _chart.addHistogramSeries(
-      const HistogramSeriesOptions(
-        priceScaleId: 'volume',
-        priceFormat: PriceFormat.volume(),
-        lastValueVisible: false,
-        priceLineVisible: false,
-      ),
-    );
-    _chart
-        .priceScale('volume')
-        .applyOptions(
-          const PriceScaleOptions(
-            scaleMargins: ScaleMargins(top: 0.8, bottom: 0),
-          ),
-        );
-    _rsi = _chart.addLineSeries(
-      LineSeriesOptions(
-        color: const Color(0xFF7E57C2),
-        lineWidth: 1.5,
-        priceLineVisible: false,
-        title: 'RSI 14',
-        autoscaleInfoProvider: (_) =>
-            const AutoscaleInfo(priceRange: PriceRange(0, 100)),
-      ),
-      1,
-    );
-    _chart.panes()[0].setStretchFactor(3);
-    _rsi.createPriceLine(
-      const PriceLineOptions(
-        price: 70,
-        color: Color(0x99EF5350),
-        lineStyle: LineStyle.dashed,
-      ),
-    );
-    _rsi.createPriceLine(
-      const PriceLineOptions(
-        price: 30,
-        color: Color(0x9926A69A),
-        lineStyle: LineStyle.dashed,
-      ),
-    );
-    _chart
-        .priceScale('right', 1)
-        .applyOptions(
-          const PriceScaleOptions(
-            scaleMargins: ScaleMargins(top: 0.1, bottom: 0.1),
-          ),
-        );
     _chart.subscribeCrosshairMove(_onCrosshairMove);
     _chart.timeScale().subscribeVisibleLogicalRangeChange(_onRangeChange);
     selection.addListener(_onAssetChanged);
     _connectStream();
-    _loadBalance();
+    _startAuthedLoads();
     _load();
+    if (supabase.auth.currentSession != null) {
+      _loadOrdersForChart().then((_) {
+        if (mounted) _renderOrdersOnChart();
+      });
+    }
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => _onHeartbeat());
+  }
+
+  /// بارگذاری‌های وابسته به حساب کاربری. اگر هنوز وارد نشده باشیم، منتظر
+  /// رویداد ورود می‌مانیم تا بلافاصله بعد از ورود اجرا شوند (و قبل از ورود
+  /// هیچ درخواستی به Supabase ارسال نمی‌شود).
+  void _startAuthedLoads() {
+    final signedIn = supabase.auth.currentSession != null;
+    _authSub?.cancel();
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      final hasSession = auth.session != null;
+      if (hasSession && !signedIn && mounted) {
+        _loadBalance();
+        _setupProfileRealtime();
+        _loadOrdersForChart().then((_) {
+          if (mounted) _renderOrdersOnChart();
+        });
+      }
+    });
+    if (!signedIn) return;
+    _loadBalance();
+    _setupProfileRealtime();
   }
 
   Future<void> _loadBalance() async {
@@ -2828,24 +3072,78 @@ class _TradingScreenState extends State<TradingScreen> {
     try {
       final data = await supabase
           .from('profiles')
-          .select('balance')
+          .select('balance, liquidated')
           .eq('id', user.id)
           .single();
       if (mounted)
-        setState(() => _balance = (data['balance'] as num?)?.toDouble());
+        setState(() {
+          _balance = (data['balance'] as num?)?.toDouble();
+          _liquidated = data['liquidated'] == true;
+        });
     } catch (_) {}
   }
 
-  Future<void> _processPendingOrders() async {
+  /// اشتراک realtime روی ردیف profile کاربر — هر تغییر balance/liquidated
+  /// بلافاصله در UI منعکس می‌شود (جایگزین تکیه صرف به polling).
+  void _setupProfileRealtime() {
     final user = supabase.auth.currentUser;
-    if (user == null || _bars.isEmpty) return;
+    if (user == null) return;
+    _profileChannel?.unsubscribe();
+    _profileChannel = supabase
+        .channel('profile-balance-${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            if (!mounted) return;
+            setState(() {
+              final row = payload.newRecord;
+              final bal = (row['balance'] as num?)?.toDouble();
+              if (bal != null) _balance = bal;
+              _liquidated = row['liquidated'] == true || _liquidated;
+            });
+          },
+        )
+        .subscribe();
+  }
+
+  // پردازش سفارش‌های pending (fill/TP-SL/liquidation) صرفاً در موتور C#
+  // انجام می‌شود؛ Flutter دیگر process_pending_orders را صدا نمی‌زند.
+
+  static const Duration _maxTickAge = Duration(seconds: 5);
+
+  /// قیمت تنها زمانی «زنده» محسوب می‌شود که اخیراً tick دریافت شده باشد؛
+  /// در غیر این صورت ممکن است quote قدیمی به‌عنوان لحظه‌ای نمایش داده شود.
+  bool _isFresh(String symbol) {
+    final t = _lastTickAt[symbol];
+    return t != null && DateTime.now().difference(t) < _maxTickAge;
+  }
+
+  bool _canTrade(String symbol) {
+    // بدون ورود به حساب، معامله مجاز نیست
+    if (supabase.auth.currentSession == null) return false;
+    if (_marketStates[symbol] == 'closed') return false;
+    // بدون tick زنده و تازه، قیمتی برای ارسال به RPC وجود ندارد.
+    if (!_isFresh(symbol)) return false;
+    return _livePrices[symbol] != null;
+  }
+
+  /// اجرای سفارش با قفل موقت دکمه‌ها؛ تا پایان ثبت سفارش (موفقیت یا خطا)
+  /// دکمه Buy/Sell غیرفعال می‌مانند.
+  Future<void> _runPlaceOrder(String side) async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
     try {
-      await supabase.rpc(
-        'process_pending_orders',
-        params: {'p_symbol': selection.asset.symbol},
-      );
-      _loadBalance();
-    } catch (_) {}
+      await _placeOrder(side);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Future<bool> _placeOrder(
@@ -2856,70 +3154,95 @@ class _TradingScreenState extends State<TradingScreen> {
     double? takeProfit,
     double? stopLoss,
   }) async {
+    if (!_canTrade(selection.asset.symbol)) {
+      showTopToast(
+        context,
+        'Market is closed or price is stale for this symbol',
+        info: true,
+      );
+      return false;
+    }
+    if (_liquidated) {
+      showTopToast(context, 'Account is liquidated. Trading is disabled.');
+      return false;
+    }
     if (_bars.isEmpty) return false;
     final lots = size ?? double.tryParse(_sizeCtrl.text);
     if (lots == null || lots <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a valid size'),
-          backgroundColor: Colors.red,
-        ),
+      showTopToast(context, 'Enter a valid size');
+      return false;
+    }
+    // اعتبارسنجی اولیه حجم مطابق مشخصات نماد (min_size / step_size)؛
+    // اعتبارسنجی نهایی همچنان با RPC place_order است.
+    final spec = instrumentSpecFor(selection.asset.symbol);
+    final alignedLots = (lots / spec.stepSize).roundToDouble();
+    if (lots < spec.minSize ||
+        (alignedLots * spec.stepSize - lots).abs() > 1e-9) {
+      showTopToast(
+        context,
+        'Size must be at least ${spec.minSize} and a multiple of '
+        '${spec.stepSize}',
+        info: true,
       );
       return false;
     }
     if (orderType != 'market') {
       final p = price;
       if (p == null || p <= 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Enter a valid price'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        showTopToast(context, 'Enter a valid price');
         return false;
       }
     }
+    // Unique client-supplied id makes the RPC idempotent (retry-safe).
+    final clientRequestId = Uuid().v4();
     final params = {
       'p_symbol': selection.asset.symbol,
       'p_side': side,
       'p_size': lots,
-      'p_leverage': 2,
+      'p_leverage': kDefaultLeverage,
       'p_order_type': orderType,
-      'p_price': orderType == 'market' ? null : price,
+      'p_pending_price': orderType == 'market' ? null : price,
       'p_take_profit': (takeProfit == null || takeProfit <= 0)
           ? null
           : takeProfit,
       'p_stop_loss': (stopLoss == null || stopLoss <= 0) ? null : stopLoss,
+      'p_client_request_id': clientRequestId,
     };
     try {
-      await pingPriceFeed(force: true);
-      // Give the edge function a moment to seed fresh quotes.
-      await Future.delayed(const Duration(milliseconds: 600));
+      dynamic res;
       try {
-        await supabase.rpc('place_order', params: params);
+        res = await supabase.rpc('place_order', params: params);
       } on PostgrestException catch (e) {
-        // If the server says prices aren't ready, ping again and retry once.
-        if (!e.message.contains('Market price not available')) rethrow;
-        await pingPriceFeed(force: true);
+        // Market prices come from the Python engine; if none are ready yet,
+        // wait briefly and retry once (idempotent via client_request_id).
+        if (!e.message.contains('No market price')) rethrow;
         await Future.delayed(const Duration(milliseconds: 900));
-        await supabase.rpc('place_order', params: params);
+        res = await supabase.rpc('place_order', params: params);
+      }
+      // place_order returns the created order row; rejected rows carry the
+      // reason in reject_reason instead of throwing an exception.
+      if (res is Map) {
+        final status = res['status'] as String?;
+        if (status == 'rejected') {
+          final reason = res['reject_reason'] as String?;
+          final msg = switch (reason) {
+            'insufficient_margin' =>
+              'Insufficient margin. Reduce your position size.',
+            'insufficient_commission' => 'Insufficient balance for commission.',
+            _ => 'Order rejected${reason != null ? ': $reason' : ''}',
+          };
+          if (mounted) showTopToast(context, msg);
+          return false;
+        }
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Order placed successfully'),
-            backgroundColor: Colors.green,
-          ),
-        );
+        showTopToast(context, 'Order placed successfully', ok: true);
       }
       _loadBalance();
       _onHeartbeat();
       return true;
     } catch (e) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-        );
+      if (mounted) showTopToast(context, orderErrorMessage(e));
       return false;
     }
   }
@@ -2930,6 +3253,11 @@ class _TradingScreenState extends State<TradingScreen> {
       'XAGUSD': 'SILVER',
       'BTCUSD': 'BITCOIN',
       'ETHUSD': 'ETHEREUM',
+      'EURUSD': 'EUR/USD',
+      'GBPUSD': 'GBP/USD',
+      'UKOIL': 'BRENT OIL',
+      'USOIL': 'WTI OIL',
+      'US30': 'DOW JONES',
     };
     return map[symbol] ?? symbol;
   }
@@ -2964,7 +3292,6 @@ class _TradingScreenState extends State<TradingScreen> {
         BaselineSeriesOptions(lineWidth: 2, priceFormat: format),
       ),
     };
-    _markers = createSeriesMarkers(api);
     return api;
   }
 
@@ -3015,69 +3342,14 @@ class _TradingScreenState extends State<TradingScreen> {
     }
   }
 
-  HistogramData _volumeFor(CandlestickData bar, double value) => HistogramData(
-    time: bar.time,
-    value: value,
-    color: (bar.isUp ? _up : _down).withValues(alpha: 0.5),
-  );
-
-  List<double> get _closes => _bars.map((b) => b.close).toList();
-
   void _pushAll() {
     _setMainData();
-    _volume.setData(_volumes);
-    _pushIndicators();
     if (_type == MainType.baseline && _bars.isNotEmpty) {
       final o = (_main as BaselineSeriesApi).options;
       (_main as BaselineSeriesApi).applyOptions(
         o.copyWith(baseValue: _bars[_bars.length ~/ 2].close),
       );
     }
-  }
-
-  void _pushIndicators() {
-    final closes = _closes;
-    final s = sma(closes, 20);
-    final r = rsi(closes);
-    _sma.setData([
-      for (var i = 0; i < _bars.length; i++)
-        if (s[i] != null) LineData(time: _bars[i].time, value: s[i]!),
-    ]);
-    _rsi.setData([
-      for (var i = 0; i < _bars.length; i++)
-        if (r[i] != null) LineData(time: _bars[i].time, value: r[i]!),
-    ]);
-    _markers.setMarkers(_rsiMarkers(r));
-  }
-
-  List<SeriesMarker> _rsiMarkers(List<double?> r) {
-    final markers = <SeriesMarker>[];
-    for (var i = 1; i < r.length; i++) {
-      final prev = r[i - 1], cur = r[i];
-      if (prev == null || cur == null) continue;
-      if (prev < 30 && cur >= 30) {
-        markers.add(
-          SeriesMarker(
-            time: _bars[i].time,
-            position: SeriesMarkerPosition.belowBar,
-            shape: SeriesMarkerShape.arrowUp,
-            color: _up,
-            text: 'Buy',
-          ),
-        );
-      } else if (prev > 70 && cur <= 70) {
-        markers.add(
-          SeriesMarker(
-            time: _bars[i].time,
-            position: SeriesMarkerPosition.aboveBar,
-            shape: SeriesMarkerShape.arrowDown,
-            color: _down,
-            text: 'Sell',
-          ),
-        );
-      }
-    }
-    return markers;
   }
 
   Future<void> _load() async {
@@ -3092,15 +3364,10 @@ class _TradingScreenState extends State<TradingScreen> {
     _bars
       ..clear()
       ..addAll(data.bars);
-    _volumes
-      ..clear()
-      ..addAll([
-        for (var i = 0; i < data.bars.length; i++)
-          _volumeFor(data.bars[i], data.volumes[i]),
-      ]);
     _noMoreHistory = false;
     _pushAll();
     _chart.timeScale().scrollToRealTime();
+    _renderOrdersOnChart();
     setState(() => _loading = false);
   }
 
@@ -3112,28 +3379,28 @@ class _TradingScreenState extends State<TradingScreen> {
     }
     _subscribedSymbol = newSymbol;
     _stream.subscribe([newSymbol]);
-    _markers.detach();
     _chart.removeSeries(_main);
     _main = _createMain(_type);
     _bars.clear();
-    _volumes.clear();
-    _sma.setData(const []);
-    _volume.setData(const []);
-    _rsi.setData(const []);
     _hoveredTime = null;
     _load();
+    _loadOrdersForChart().then((_) {
+      if (mounted) _renderOrdersOnChart();
+    });
   }
 
   Future<void> _onHeartbeat() async {
     if (_loading || _bars.isEmpty) return;
-    // قیمت‌گذاری ریل‌تایم حالا از WebSocket (SignalR) می‌آید؛
-    // این تایمر فقط برای ping سرویس قیمت و پردازش سفارش‌های معلق است.
-    pingPriceFeed();
-    _processPendingOrders();
+    // فقط تازه‌سازی قیمت‌ها و UI — هیچ منطق اجرایی (fill/TP-SL/
+    // liquidation/PnL) در Flutter نیست؛ موتور Python مسئول همه است.
+    await _loadBalance();
+    await _loadOrdersForChart();
+    if (mounted) _renderOrdersOnChart();
   }
 
   Future<void> _connectStream() async {
     try {
+      _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen(_onStreamTick);
       await _stream.connect();
       final sym = selection.asset.symbol;
@@ -3148,6 +3415,13 @@ class _TradingScreenState extends State<TradingScreen> {
     final symbol = tick['symbol'] as String?;
     if (symbol == null || symbol != selection.asset.symbol) return;
 
+    final state = tick['marketState'] as String?;
+    if (state != null) {
+      _marketStates[symbol] = state;
+    } else if (tick['stale'] == true) {
+      _marketStates[symbol] = 'closed';
+    }
+
     final mid =
         (tick['mid'] as num?)?.toDouble() ??
         (((tick['bid'] as num?)?.toDouble() ?? 0) +
@@ -3155,6 +3429,7 @@ class _TradingScreenState extends State<TradingScreen> {
             2;
     if (mid <= 0) return;
 
+    _lastTickAt[symbol] = DateTime.now();
     _livePrices[symbol] = mid;
     _applyTickToChart(mid);
   }
@@ -3166,25 +3441,165 @@ class _TradingScreenState extends State<TradingScreen> {
     final bar = mergeTick(last, price, _intervalLabel);
     if (bar == null) return;
     final newBar = bar.time != last.time;
-    final HistogramData vol;
     if (newBar) {
-      vol = _volumeFor(bar, 0);
       _bars.add(bar);
-      _volumes.add(vol);
     } else {
-      vol = _volumeFor(bar, _volumes.last.value);
       _bars[_bars.length - 1] = bar;
-      _volumes[_volumes.length - 1] = vol;
     }
     _updateMain(bar);
-    _volume.update(vol);
-    final closes = _closes;
-    final s = sma(closes, 20).last;
-    final r = rsi(closes);
-    if (s != null) _sma.update(LineData(time: bar.time, value: s));
-    if (r.last != null) _rsi.update(LineData(time: bar.time, value: r.last!));
-    if (newBar) _markers.setMarkers(_rsiMarkers(r));
     if (_hoveredTime == null && mounted) setState(() {});
+  }
+
+  /// بارگذاری سفارش‌های کاربر برای نمایش روی چارت
+  Future<void> _loadOrdersForChart() async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    try {
+      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      if (!mounted) return;
+      setState(() {
+        _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
+      });
+    } catch (e) {
+      debugPrint('_loadOrdersForChart failed: $e');
+    }
+  }
+
+  /// رسم خطوط و markers فقط برای سفارش‌های باز (open)
+  void _renderOrdersOnChart() {
+    // ۱. پاک کردن خطوط و markerهای قبلی
+    for (final line in _priceLines) {
+      try {
+        _main.removePriceLine(line);
+      } catch (_) {}
+    }
+    _priceLines.clear();
+    _historyMarkers?.detach();
+    _historyMarkers = null;
+
+    // ۲. اگه کندلی نداریم، کاری نکن
+    if (_bars.isEmpty) return;
+
+    // ۳. فیلتر فقط سفارش‌های باز (open) نماد فعال
+    final symbol = selection.asset.symbol;
+    final openOrders = _myOrders
+        .where((o) => o.symbol == symbol && o.status == 'open')
+        .toList();
+
+    if (openOrders.isEmpty) return;
+
+    // ۴. افزودن خطوط افقی و marker برای هر سفارش باز
+    final markers = <SeriesMarker>[];
+    final chartFirstTime = _bars.first.time.toInt();
+    final chartLastTime = _bars.last.time.toInt();
+
+    for (final o in openOrders) {
+      final isBuy = o.side == 'buy';
+      final mainColor = isBuy
+          ? const Color(0xFF26A69A)
+          : const Color(0xFFEF5350);
+
+      // خط entry_price (فقط وقتی قیمت ورود واقعی موجود باشد)
+      if (o.entryPrice != null) {
+        _priceLines.add(
+          _main.createPriceLine(
+            PriceLineOptions(
+              price: o.entryPrice!,
+              color: mainColor,
+              lineWidth: 2,
+              lineStyle: LineStyle.solid,
+              axisLabelVisible: true,
+              title: '${isBuy ? "BUY" : "SELL"} ${o.size}',
+            ),
+          ),
+        );
+      }
+
+      // خط SL (خط‌چین قرمز)
+      if (o.stopLoss != null) {
+        _priceLines.add(
+          _main.createPriceLine(
+            PriceLineOptions(
+              price: o.stopLoss!,
+              color: const Color(0xFFEF5350),
+              lineWidth: 1,
+              lineStyle: LineStyle.dashed,
+              axisLabelVisible: true,
+              title: 'SL',
+            ),
+          ),
+        );
+      }
+
+      // خط TP (خط‌چین سبز)
+      if (o.takeProfit != null) {
+        _priceLines.add(
+          _main.createPriceLine(
+            PriceLineOptions(
+              price: o.takeProfit!,
+              color: const Color(0xFF26A69A),
+              lineWidth: 1,
+              lineStyle: LineStyle.dashed,
+              axisLabelVisible: true,
+              title: 'TP',
+            ),
+          ),
+        );
+      }
+
+      // marker نقطه ورود (روی کندلِ opened_at) — فقط وقتی زمان ساخت موجود باشد
+      final openMs = o.createdAt?.toUtc().millisecondsSinceEpoch;
+      if (openMs != null) {
+        final openTime = _nearestBarTime(
+          openMs ~/ 1000,
+          chartFirstTime,
+          chartLastTime,
+        );
+        if (openTime != null) {
+          markers.add(
+            SeriesMarker(
+              time: openTime,
+              position: isBuy
+                  ? SeriesMarkerPosition.belowBar
+                  : SeriesMarkerPosition.aboveBar,
+              shape: isBuy
+                  ? SeriesMarkerShape.arrowUp
+                  : SeriesMarkerShape.arrowDown,
+              color: isBuy ? const Color(0xFF26A69A) : const Color(0xFFEF5350),
+              text: '${isBuy ? "B" : "S"} ${o.size}',
+            ),
+          );
+        }
+      }
+    }
+
+    if (markers.isNotEmpty) {
+      _historyMarkers = createSeriesMarkers(_main);
+      _historyMarkers!.setMarkers(markers);
+    }
+  }
+
+  /// نزدیک‌ترین زمان کندل به timestamp داده‌شده
+  int? _nearestBarTime(int ts, int firstTime, int lastTime) {
+    if (_bars.isEmpty) return null;
+    if (ts < firstTime || ts > lastTime) {
+      // بیرون از بازه کندل‌ها — نزدیک‌ترین سر
+      return ts < firstTime
+          ? _bars.first.time.toInt()
+          : _bars.last.time.toInt();
+    }
+    // نزدیک‌ترین کندل
+    int closest = _bars.first.time.toInt();
+    int minDiff = (closest - ts).abs();
+    for (final b in _bars) {
+      final t = b.time.toInt();
+      final d = (t - ts).abs();
+      if (d < minDiff) {
+        minDiff = d;
+        closest = t;
+      }
+    }
+    return closest;
   }
 
   void _onRangeChange(LogicalRange? range) {
@@ -3220,9 +3635,6 @@ class _TradingScreenState extends State<TradingScreen> {
         return;
       }
       _bars.insertAll(0, [for (final i in older) data.bars[i]]);
-      _volumes.insertAll(0, [
-        for (final i in older) _volumeFor(data.bars[i], data.volumes[i]),
-      ]);
       _pushAll();
     });
   }
@@ -3232,11 +3644,17 @@ class _TradingScreenState extends State<TradingScreen> {
 
   void _switchType(MainType type) {
     if (type == _type) return;
-    _markers.detach();
     _chart.removeSeries(_main);
     setState(() => _type = type);
     _main = _createMain(type);
     _pushAll();
+  }
+
+  /// تغییر تایم‌فریم و بارگذاری مجدد کندل‌ها
+  Future<void> _changeInterval(String newInterval) async {
+    if (newInterval == _intervalLabel) return;
+    setState(() => _intervalLabel = newInterval);
+    await _load();
   }
 
   void _switchMode(PriceScaleMode mode) {
@@ -3302,6 +3720,8 @@ class _TradingScreenState extends State<TradingScreen> {
     selection.removeListener(_onAssetChanged);
     _timer?.cancel();
     _tickSub?.cancel();
+    _authSub?.cancel();
+    _profileChannel?.unsubscribe();
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     _chart.dispose();
@@ -3377,175 +3797,171 @@ class _TradingScreenState extends State<TradingScreen> {
   ) {
     final asset = selection.asset;
     final textColor = _chart.options.layout.textColor;
-    final divider = Theme.of(context).dividerColor;
-    final bid = bar?.close;
-    final ask = bar == null ? null : bar.close + (bar.close * 0.00005);
-    const metrics = TextStyle(fontSize: 13, fontWeight: FontWeight.w700);
+    // final divider = Theme.of(context).dividerColor;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
       decoration: BoxDecoration(
         color: _chart.options.layout.backgroundColor,
-        border: Border(bottom: BorderSide(color: divider)),
+        //border: Border(bottom: BorderSide(color: divider)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.candlestick_chart,
-                      size: 16,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      asset.symbol,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: textColor,
+      child: SizedBox(
+        height: 46,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(right: 10),
+          child: Row(
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.candlestick_chart,
+                        size: 16,
+                        color: Theme.of(context).colorScheme.primary,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      asset.displayName,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: textColor.withValues(alpha: 0.7),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: textColor.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        '$_intervalLabel',
+                      const SizedBox(width: 6),
+                      Text(
+                        asset.symbol,
                         style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
                           color: textColor,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    _Legend('O', bar?.open ?? 0, color, precision),
-                    const SizedBox(width: 10),
-                    _Legend('H', bar?.high ?? 0, color, precision),
-                    const SizedBox(width: 10),
-                    _Legend('L', bar?.low ?? 0, color, precision),
-                    const SizedBox(width: 10),
-                    _Legend('C', bar?.close ?? 0, color, precision),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Bid ',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: textColor.withValues(alpha: 0.6),
-                    ),
+                      const SizedBox(width: 8),
+                      Text(
+                        asset.displayName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: textColor.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      PopupMenuButton<String>(
+                        tooltip: 'Timeframe',
+                        initialValue: _intervalLabel,
+                        onSelected: _changeInterval,
+                        itemBuilder: (_) => [
+                          for (final i in const [
+                            '1m',
+                            '3m',
+                            '5m',
+                            '15m',
+                            '30m',
+                            '1h',
+                            '2h',
+                            '4h',
+                            '6h',
+                            '8h',
+                            '12h',
+                            '1D',
+                          ])
+                            PopupMenuItem(value: i, child: Text(i)),
+                        ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: textColor.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _intervalLabel,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: textColor,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.arrow_drop_down,
+                                size: 14,
+                                color: textColor,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    bid == null ? '—' : bid.toStringAsFixed(precision),
-                    style: metrics.copyWith(color: textColor),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      _Legend('O', bar?.open ?? 0, color, precision),
+                      const SizedBox(width: 10),
+                      _Legend('H', bar?.high ?? 0, color, precision),
+                      const SizedBox(width: 10),
+                      _Legend('L', bar?.low ?? 0, color, precision),
+                      const SizedBox(width: 10),
+                      _Legend('C', bar?.close ?? 0, color, precision),
+                    ],
                   ),
                 ],
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Ask ',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: textColor.withValues(alpha: 0.6),
-                    ),
-                  ),
-                  Text(
-                    ask == null ? '—' : ask.toStringAsFixed(precision),
-                    style: metrics.copyWith(color: textColor),
-                  ),
+              PopupMenuButton<MainType>(
+                tooltip: 'Series type',
+                icon: Icon(Icons.candlestick_chart, size: 20, color: textColor),
+                initialValue: _type,
+                onSelected: _switchType,
+                itemBuilder: (_) => [
+                  for (final t in MainType.values)
+                    PopupMenuItem(value: t, child: Text(t.name)),
                 ],
+              ),
+              PopupMenuButton<PriceScaleMode>(
+                tooltip: 'Price scale mode',
+                icon: Icon(Icons.straighten, size: 20, color: textColor),
+                initialValue: _mode,
+                onSelected: _switchMode,
+                itemBuilder: (_) => [
+                  for (final m in PriceScaleMode.values)
+                    PopupMenuItem(value: m, child: Text(m.name)),
+                ],
+              ),
+              IconButton(
+                tooltip: 'Fit content',
+                icon: Icon(Icons.fit_screen, size: 20, color: textColor),
+                onPressed: () => _chart.timeScale().fitContent(),
+              ),
+              IconButton(
+                tooltip: 'Go to real time',
+                icon: Icon(Icons.last_page, size: 20, color: textColor),
+                onPressed: () => _chart.timeScale().scrollToRealTime(),
+              ),
+              IconButton(
+                tooltip: 'Theme',
+                icon: Icon(
+                  dark ? Icons.light_mode : Icons.dark_mode,
+                  size: 20,
+                  color: textColor,
+                ),
+                onPressed: () {
+                  setState(() => _dark = !dark);
+                  _applyTheme(!dark);
+                },
+              ),
+              IconButton(
+                tooltip: 'New Order',
+                icon: Icon(
+                  _showOrderPanel ? Icons.close : Icons.add_circle_outline,
+                  size: 20,
+                  color: textColor,
+                ),
+                onPressed: () =>
+                    setState(() => _showOrderPanel = !_showOrderPanel),
               ),
             ],
           ),
-          const SizedBox(width: 6),
-
-          PopupMenuButton<MainType>(
-            tooltip: 'Series type',
-            icon: Icon(Icons.candlestick_chart, size: 20, color: textColor),
-            initialValue: _type,
-            onSelected: _switchType,
-            itemBuilder: (_) => [
-              for (final t in MainType.values)
-                PopupMenuItem(value: t, child: Text(t.name)),
-            ],
-          ),
-          PopupMenuButton<PriceScaleMode>(
-            tooltip: 'Price scale mode',
-            icon: Icon(Icons.straighten, size: 20, color: textColor),
-            initialValue: _mode,
-            onSelected: _switchMode,
-            itemBuilder: (_) => [
-              for (final m in PriceScaleMode.values)
-                PopupMenuItem(value: m, child: Text(m.name)),
-            ],
-          ),
-          IconButton(
-            tooltip: 'Fit content',
-            icon: Icon(Icons.fit_screen, size: 20, color: textColor),
-            onPressed: () => _chart.timeScale().fitContent(),
-          ),
-          IconButton(
-            tooltip: 'Go to real time',
-            icon: Icon(Icons.last_page, size: 20, color: textColor),
-            onPressed: () => _chart.timeScale().scrollToRealTime(),
-          ),
-          IconButton(
-            tooltip: 'Theme',
-            icon: Icon(
-              dark ? Icons.light_mode : Icons.dark_mode,
-              size: 20,
-              color: textColor,
-            ),
-            onPressed: () {
-              setState(() => _dark = !dark);
-              _applyTheme(!dark);
-            },
-          ),
-          IconButton(
-            tooltip: 'New Order',
-            icon: Icon(
-              _showOrderPanel ? Icons.close : Icons.add_circle_outline,
-              size: 20,
-              color: textColor,
-            ),
-            onPressed: () => setState(() => _showOrderPanel = !_showOrderPanel),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -3558,6 +3974,7 @@ class _TradingScreenState extends State<TradingScreen> {
     final symbol = selection.asset.symbol;
     final price =
         _livePrices[symbol] ?? (_bars.isEmpty ? null : _bars.last.close);
+    final lots = double.tryParse(_sizeCtrl.text) ?? 0;
     return Container(
       decoration: BoxDecoration(
         color: surface,
@@ -3583,10 +4000,7 @@ class _TradingScreenState extends State<TradingScreen> {
                       ),
                       Text(
                         price == null ? '—' : price.toStringAsFixed(precision),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade600,
-                        ),
+                        style: TextStyle(fontSize: 12, color: kGreyText),
                       ),
                     ],
                   ),
@@ -3596,10 +4010,7 @@ class _TradingScreenState extends State<TradingScreen> {
                   children: [
                     Text(
                       'Balance',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Colors.grey.shade600,
-                      ),
+                      style: TextStyle(fontSize: 11, color: kGreyText),
                     ),
                     Text(
                       '\$${(_balance ?? 0).toStringAsFixed(2)}',
@@ -3608,11 +4019,20 @@ class _TradingScreenState extends State<TradingScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    if (_liquidated)
+                      Text(
+                        'Liquidated',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.red.shade400,
+                        ),
+                      ),
                   ],
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
             Row(
               children: [
                 Expanded(
@@ -3625,7 +4045,12 @@ class _TradingScreenState extends State<TradingScreen> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _placeOrder('buy'),
+                    onPressed:
+                        _canTrade(selection.asset.symbol) &&
+                            !_liquidated &&
+                            !_submitting
+                        ? () => _runPlaceOrder('buy')
+                        : null,
                     child: const Text(
                       'BUY',
                       style: TextStyle(
@@ -3637,34 +4062,47 @@ class _TradingScreenState extends State<TradingScreen> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                Row(
+                Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Decrease by 0.01',
-                      icon: const Icon(Icons.remove_circle_outline, size: 22),
-                      onPressed: () => _stepSize(-0.01),
-                    ),
-                    SizedBox(
-                      width: 84,
-                      child: TextField(
-                        controller: _sizeCtrl,
-                        textAlign: TextAlign.center,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Decrease size by one step',
+                          icon: const Icon(
+                            Icons.remove_circle_outline,
+                            size: 22,
+                          ),
+                          onPressed: () => _stepSize(-0.01),
                         ),
-                        decoration: const InputDecoration(
-                          labelText: 'Lots',
-                          isDense: true,
+                        SizedBox(
+                          width: 84,
+                          child: TextField(
+                            controller: _sizeCtrl,
+                            textAlign: TextAlign.center,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Lots',
+                              isDense: true,
+                            ),
+                          ),
                         ),
-                      ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Increase size by one step',
+                          icon: const Icon(Icons.add_circle_outline, size: 22),
+                          onPressed: () => _stepSize(0.01),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Increase by 0.01',
-                      icon: const Icon(Icons.add_circle_outline, size: 22),
-                      onPressed: () => _stepSize(0.01),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Commission: \$${commissionEstimate(lots).toStringAsFixed(2)}',
+                      style: TextStyle(fontSize: 11, color: kGreyText),
                     ),
                   ],
                 ),
@@ -3679,7 +4117,12 @@ class _TradingScreenState extends State<TradingScreen> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _placeOrder('sell'),
+                    onPressed:
+                        _canTrade(selection.asset.symbol) &&
+                            !_liquidated &&
+                            !_submitting
+                        ? () => _runPlaceOrder('sell')
+                        : null,
                     child: const Text(
                       'SELL',
                       style: TextStyle(
@@ -3698,12 +4141,13 @@ class _TradingScreenState extends State<TradingScreen> {
     );
   }
 
-  /// Adjusts the Lots field in +/-0.01 steps, never below 0.01.
+  /// Adjusts the Lots field by one step of the instrument, never below min_size.
   void _stepSize(double delta) {
+    final spec = instrumentSpecFor(selection.asset.symbol);
     var cur = double.tryParse(_sizeCtrl.text) ?? 0;
-    cur += delta;
-    if (cur < 0.01) cur = 0.01;
-    _sizeCtrl.text = cur.toStringAsFixed(2);
+    cur += delta * spec.stepSize;
+    if (cur < spec.minSize) cur = spec.minSize;
+    _sizeCtrl.text = cur.toStringAsFixed(decimalsForStep(spec.stepSize));
     setState(() {});
   }
 
@@ -3711,6 +4155,7 @@ class _TradingScreenState extends State<TradingScreen> {
   /// The UI uses combined labels (Buy Limit / Sell Stop ...) but the RPC
   /// expects a plain type ('market' | 'limit' | 'stop') plus a separate side.
   Future<void> _submitOrder() async {
+    if (_submitting) return;
     final t = _orderType;
     final (realType, side) = switch (t) {
       'buy_limit' => ('limit', 'buy'),
@@ -3719,15 +4164,20 @@ class _TradingScreenState extends State<TradingScreen> {
       'sell_stop' => ('stop', 'sell'),
       _ => ('market', 'buy'),
     };
-    final ok = await _placeOrder(
-      side,
-      size: double.tryParse(_sizeCtrl.text),
-      orderType: realType,
-      price: double.tryParse(_priceCtrl.text),
-      takeProfit: double.tryParse(_tpCtrl.text),
-      stopLoss: double.tryParse(_slCtrl.text),
-    );
-    if (ok && mounted) setState(() => _showOrderPanel = false);
+    setState(() => _submitting = true);
+    try {
+      final ok = await _placeOrder(
+        side,
+        size: double.tryParse(_sizeCtrl.text),
+        orderType: realType,
+        price: double.tryParse(_priceCtrl.text),
+        takeProfit: double.tryParse(_tpCtrl.text),
+        stopLoss: double.tryParse(_slCtrl.text),
+      );
+      if (ok && mounted) setState(() => _showOrderPanel = false);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   /// Steps an arbitrary numeric field by delta, clamped at [min], and
@@ -3756,12 +4206,7 @@ class _TradingScreenState extends State<TradingScreen> {
       ctrl.text = p.toStringAsFixed(precision);
       setState(() {});
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not fetch live price'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      showTopToast(context, 'Could not fetch live price');
     }
   }
 
@@ -3853,6 +4298,9 @@ class _TradingScreenState extends State<TradingScreen> {
 
     return Container(
       decoration: const BoxDecoration(color: bgColor),
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.6,
+      ),
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -4000,7 +4448,14 @@ class _TradingScreenState extends State<TradingScreen> {
             label('Stop loss'),
             numRow(_slCtrl, fieldPrecision: precision, livePlus: true),
             label('Size:'),
-            numRow(_sizeCtrl, fieldPrecision: 2, step: 0.01, min: 0.01),
+            numRow(
+              _sizeCtrl,
+              fieldPrecision: decimalsForStep(
+                instrumentSpecFor(symbol).stepSize,
+              ),
+              step: instrumentSpecFor(symbol).stepSize,
+              min: instrumentSpecFor(symbol).minSize,
+            ),
 
             // --- دکمه Place ---
             const SizedBox(height: 24),
@@ -4013,7 +4468,7 @@ class _TradingScreenState extends State<TradingScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                 ),
-                onPressed: _submitOrder,
+                onPressed: _submitting ? null : _submitOrder,
                 child: Text(
                   'Place',
                   style: const TextStyle(
@@ -4042,10 +4497,10 @@ class _Legend extends StatelessWidget {
     return Text.rich(
       TextSpan(
         children: [
-          TextSpan(text: '$label '),
+          TextSpan(text: '$label ', style: TextStyle(fontSize: 9)),
           TextSpan(
             text: value.toStringAsFixed(precision),
-            style: TextStyle(color: color),
+            style: TextStyle(color: color, fontSize: 9),
           ),
         ],
       ),
@@ -4113,6 +4568,7 @@ class ProScreenState extends State<ProScreen> {
   late final ProChartController pro = ProChartController(
     symbol: selection.asset.symbol,
     interval: '1h',
+    showVolume: false,
   );
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
@@ -4120,13 +4576,14 @@ class ProScreenState extends State<ProScreen> {
   String _interval = '1h';
   String? _saved;
   bool _loading = true;
-  bool _indicatorsAdded = false;
+  bool _isDarkTheme = true;
   int _loadId = 0;
 
   @override
   void initState() {
     super.initState();
     _applyPriceFormat();
+    _applyProTheme();
     selection.addListener(_onAssetChanged);
     _connectStream();
     _load(_interval);
@@ -4179,48 +4636,13 @@ class ProScreenState extends State<ProScreen> {
   }
 
   void _decorate(MarketData data) {
-    if (!_indicatorsAdded) {
-      _indicatorsAdded = true;
-      pro.addIndicator(IndicatorCatalog.byId('ema')!, values: {'period': 50});
-      pro.addIndicator(IndicatorCatalog.byId('supertrend')!);
-      pro.addIndicator(IndicatorCatalog.byId('rsi')!);
-      pro.chart.panes()[0].setStretchFactor(2.5);
-    }
-    final bars = pro.bars;
-    final n = bars.length;
-    if (n < 120 || pro.drawings.drawings.isNotEmpty) return;
-    final last = bars.last.close;
-    pro.drawings.add(
-      PositionDrawing(
-        id: 'long',
-        anchors: [
-          DrawingAnchor((n - 48).toDouble(), bars[n - 48].close),
-          DrawingAnchor((n - 22).toDouble(), bars[n - 48].close * 1.012),
-        ],
-      )..completed(),
-    );
-    if (data.hasVolume) {
-      pro.drawings.add(
-        AnchoredVwapDrawing(
-          id: 'vwap',
-          anchors: [DrawingAnchor((n - 110).toDouble(), 0)],
-          source: pro.mainSeries,
-          volume: pro.volumeSeries,
-        ),
-      );
-    }
-    pro.trading.add(
-      TradingLine(
-        id: 'alert',
-        kind: TradingLineKind.alert,
-        price: last * 1.018,
-        label: 'Alert',
-      ),
-    );
+    // هیچ اندیکاتور یا drawing پیش‌فرضی اضافه نمی‌شود.
+    // چارت خالی از اندیکاتور و drawing شروع می‌شود.
   }
 
   Future<void> _connectStream() async {
     try {
+      _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen(_onStreamTick);
       await _stream.connect();
       final sym = selection.asset.symbol;
@@ -4255,11 +4677,38 @@ class ProScreenState extends State<ProScreen> {
     _snack('Restored');
   }
 
-  void _snack(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(
-      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+  void _snack(String text) => showTopToast(context, text);
+
+  /// تغییر تم ProScreen بین Dark و Light
+  void _toggleTheme() {
+    setState(() {
+      _isDarkTheme = !_isDarkTheme;
+    });
+    _applyProTheme();
+  }
+
+  /// اعمال تم روی چارت ProScreen
+  void _applyProTheme() {
+    final dark = _isDarkTheme;
+    final bg = dark ? const Color(0xFF131722) : Colors.white;
+    final text = dark ? const Color(0xFFD1D4DC) : const Color(0xFF191919);
+    final grid = dark ? const Color(0xFF2A2E39) : const Color(0xFFEFF2F5);
+    final border = dark ? const Color(0xFF2A2E39) : const Color(0xFFD6DCDE);
+
+    final chart = pro.chart;
+    final o = chart.options;
+    chart.applyOptions(
+      o.copyWith(
+        layout: o.layout.copyWith(backgroundColor: bg, textColor: text),
+        grid: GridOptions(
+          vertLines: GridLineOptions(color: grid),
+          horzLines: GridLineOptions(color: grid),
+        ),
+        rightPriceScale: o.rightPriceScale.copyWith(borderColor: border),
+        timeScale: o.timeScale.copyWith(borderColor: border),
+      ),
     );
+  }
 
   @override
   void dispose() {
@@ -4276,9 +4725,15 @@ class ProScreenState extends State<ProScreen> {
       SwmProChart(
         controller: pro,
         intervals: _intervals,
+        showDrawingToolbar: true,
         onIntervalChanged: _load,
         onSymbolTap: () => _snack('Pick the asset in the Watchlist tab'),
         actions: [
+          IconButton(
+            tooltip: _isDarkTheme ? 'Light theme' : 'Dark theme',
+            icon: Icon(_isDarkTheme ? Icons.light_mode : Icons.dark_mode),
+            onPressed: _toggleTheme,
+          ),
           IconButton(
             tooltip: 'Save chart',
             icon: const Icon(Icons.save_outlined),
@@ -4308,6 +4763,7 @@ class WatchlistScreen extends StatefulWidget {
 class _WatchlistScreenState extends State<WatchlistScreen> {
   final Map<String, List<double>> _prices = {};
   final Map<String, double> _last = {};
+  final Map<String, String> _marketStates = {};
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
   Timer? _sparkTimer;
@@ -4344,9 +4800,16 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
   Future<void> _connectStream() async {
     try {
+      _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen((tick) {
         final symbol = tick['symbol'] as String?;
         if (symbol == null) return;
+        final state = tick['marketState'] as String?;
+        if (state != null) {
+          _marketStates[symbol] = state;
+        } else if (tick['stale'] == true) {
+          _marketStates[symbol] = 'closed';
+        }
         final mid = (tick['mid'] as num?)?.toDouble();
         if (mid != null && mid > 0 && mounted) {
           setState(() => _last[symbol] = mid);
@@ -4451,6 +4914,13 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
                   '${up ? '+' : ''}${change.toStringAsFixed(2)}%',
                   style: theme.textTheme.bodySmall?.copyWith(color: color),
                 ),
+                if (_marketStates[a.symbol] == 'closed')
+                  Text(
+                    'Closed',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: Colors.orange,
+                    ),
+                  ),
               ],
             ),
           ),
