@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:trust_money/text_formatters.dart';
+import 'package:trust_money/core/text_formatters.dart';
 
 void main() {
   const fmt = NumericTextFormatter();

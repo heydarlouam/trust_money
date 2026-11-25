@@ -1,7 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trust_money/core/helpers.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'package:trust_money/profile_models.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
 
 void main() {
   group('capitalize', () {

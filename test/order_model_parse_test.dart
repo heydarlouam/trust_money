@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:trust_money/order_model.dart';
+import 'package:trust_money/features/trading/order_model.dart';
 
 void main() {
   test('OrderModel.fromJson tolerates null numerics (pending orders)', () {

@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'profile_models.dart';
-import 'supabase_client.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
+import 'package:trust_money/core/supabase_client.dart';
 
 /// App-wide unread ticket-message state.
 ///

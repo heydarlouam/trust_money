@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:trust_money/core/helpers.dart';
 
-import 'package:trust_money/profile_models.dart';
-import 'package:trust_money/profile_widgets.dart';
-import 'package:trust_money/theme.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
+import 'package:trust_money/features/profile/profile_widgets.dart';
+import 'package:trust_money/core/theme.dart';
 
 class TransactionsScreen extends StatefulWidget {
   const TransactionsScreen({super.key});

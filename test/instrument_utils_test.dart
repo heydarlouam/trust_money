@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:trust_money/instrument_utils.dart';
+import 'package:trust_money/features/trading/instrument_utils.dart';
 
 void main() {
   group('commissionEstimate — سناریوهای الزامی (فرمول سرور)', () {

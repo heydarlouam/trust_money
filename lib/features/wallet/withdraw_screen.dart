@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:trust_money/core/helpers.dart';
 
-import 'package:trust_money/app_toast.dart';
-import 'package:trust_money/profile_models.dart';
-import 'package:trust_money/profile_widgets.dart';
-import 'package:trust_money/text_formatters.dart';
+import 'package:trust_money/core/app_toast.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
+import 'package:trust_money/features/profile/profile_widgets.dart';
+import 'package:trust_money/core/text_formatters.dart';
 
 class WithdrawScreen extends StatefulWidget {
   const WithdrawScreen({super.key});

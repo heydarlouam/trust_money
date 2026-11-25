@@ -3,12 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'package:trust_money/app_toast.dart';
-import 'package:trust_money/profile_models.dart';
-import 'package:trust_money/profile_widgets.dart';
-import 'package:trust_money/supabase_client.dart';
-import 'package:trust_money/theme.dart';
-import 'package:trust_money/unread_controller.dart';
+import 'package:trust_money/core/app_toast.dart';
+import 'package:trust_money/core/helpers.dart';
+import 'package:trust_money/core/supabase_client.dart';
+import 'package:trust_money/core/theme.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
+import 'package:trust_money/features/profile/profile_widgets.dart';
+import 'package:trust_money/features/profile/unread_controller.dart';
 
 class TicketChatScreen extends StatefulWidget {
   const TicketChatScreen({

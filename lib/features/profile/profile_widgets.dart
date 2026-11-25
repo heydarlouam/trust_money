@@ -4,10 +4,11 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import 'profile_models.dart';
-import 'theme.dart';
-import 'web/wallet_img_view_stub.dart'
-    if (dart.library.html) 'web/wallet_img_view.dart';
+import 'package:trust_money/features/profile/profile_models.dart';
+import 'package:trust_money/core/helpers.dart';
+import 'package:trust_money/core/theme.dart';
+import 'package:trust_money/core/web/wallet_img_view_stub.dart'
+    if (dart.library.html) 'package:trust_money/core/web/wallet_img_view.dart';
 
 // ============================================================
 // Badges

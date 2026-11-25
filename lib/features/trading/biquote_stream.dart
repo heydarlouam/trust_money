@@ -51,8 +51,9 @@ class BiquoteStreamService {
       return;
     }
     if (_isConnected) return;
-    if (_connection != null)
+    if (_connection != null) {
       return; // در حال reconnect خودکار؛ اتصال جدید نساز.
+    }
 
     _connection = HubConnectionBuilder()
         .withUrl('https://biquote.io/hubs/tick')
