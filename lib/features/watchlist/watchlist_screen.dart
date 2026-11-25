@@ -1,21 +1,39 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:swm_chart/swm_chart.dart';
 
 import 'package:trust_money/features/trading/biquote_stream.dart';
 import 'package:trust_money/features/trading/trading_data.dart';
+import 'package:trust_money/features/watchlist/watchlist_provider.dart';
 
-class WatchlistScreen extends StatefulWidget {
+class WatchlistScreen extends StatelessWidget {
   const WatchlistScreen({super.key});
+
   @override
-  State<WatchlistScreen> createState() => _WatchlistScreenState();
+  Widget build(BuildContext context) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => WatchlistProvider()),
+        // `selection` (AssetSelection) is a shared app-wide ChangeNotifier
+        // (used by both Trading and Watchlist); expose it here so this screen
+        // can watch it via context.
+        ChangeNotifierProvider.value(value: selection),
+      ],
+      child: const _WatchlistShell(),
+    );
+  }
 }
 
-class _WatchlistScreenState extends State<WatchlistScreen> {
-  final Map<String, List<double>> _prices = {};
-  final Map<String, double> _last = {};
-  final Map<String, String> _marketStates = {};
+class _WatchlistShell extends StatefulWidget {
+  const _WatchlistShell();
+
+  @override
+  State<_WatchlistShell> createState() => _WatchlistShellState();
+}
+
+class _WatchlistShellState extends State<_WatchlistShell> {
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
   Timer? _sparkTimer;
@@ -23,7 +41,6 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
   @override
   void initState() {
     super.initState();
-    selection.addListener(_onSelection);
     _loadSparklines();
     _connectStream();
     _sparkTimer = Timer.periodic(
@@ -32,9 +49,8 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
     );
   }
 
-  void _onSelection() => setState(() {});
-
   Future<void> _loadSparklines() async {
+    final provider = context.read<WatchlistProvider>();
     await Future.wait([
       for (final a in kAssets)
         BiquoteService.fetchCandles(
@@ -43,29 +59,22 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
           limit: 48,
         ).then((data) {
           if (data.bars.length < 2 || !mounted) return;
-          setState(
-            () => _prices[a.symbol] = [for (final b in data.bars) b.close],
-          );
+          provider.setSparkline(a.symbol, [for (final b in data.bars) b.close]);
         }),
     ]);
   }
 
   Future<void> _connectStream() async {
+    final provider = context.read<WatchlistProvider>();
     try {
       _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen((tick) {
-        final symbol = tick['symbol'] as String?;
-        if (symbol == null) return;
-        final state = tick['marketState'] as String?;
-        if (state != null) {
-          _marketStates[symbol] = state;
-        } else if (tick['stale'] == true) {
-          _marketStates[symbol] = 'closed';
-        }
-        final mid = (tick['mid'] as num?)?.toDouble();
-        if (mid != null && mid > 0 && mounted) {
-          setState(() => _last[symbol] = mid);
-        }
+        provider.applyTick(
+          tick['symbol'] as String? ?? '',
+          (tick['mid'] as num?)?.toDouble(),
+          marketState: tick['marketState'] as String?,
+          stale: tick['stale'] == true,
+        );
       });
       await _stream.connect();
       await _stream.subscribe(kAssets.map((a) => a.symbol).toList());
@@ -76,7 +85,6 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
   @override
   void dispose() {
-    selection.removeListener(_onSelection);
     _tickSub?.cancel();
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
@@ -87,12 +95,11 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final selected = selection.asset;
+    final provider = context.watch<WatchlistProvider>();
+    final selected = context.watch<AssetSelection>().asset;
     final selectedIndex = kAssets.indexWhere(
       (a) => a.symbol == selected.symbol,
     );
-    final selectedPrice =
-        _last[selected.symbol] ?? _prices[selected.symbol]?.last;
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 12),
       children: [
@@ -112,13 +119,20 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(selected.symbol, style: theme.textTheme.titleMedium),
-                Text(
-                  selectedPrice == null
-                      ? '---'
-                      : selectedPrice.toStringAsFixed(
-                          pricePrecision(selected.symbol),
-                        ),
-                  style: theme.textTheme.bodySmall,
+                ValueListenableBuilder<(double?, String?)>(
+                  valueListenable: provider.cellNotifier(selected.symbol),
+                  builder: (context, cell, _) {
+                    final price =
+                        cell.$1 ?? provider.sparklines[selected.symbol]?.last;
+                    return Text(
+                      price == null
+                          ? '---'
+                          : price.toStringAsFixed(
+                              pricePrecision(selected.symbol),
+                            ),
+                      style: theme.textTheme.bodySmall,
+                    );
+                  },
                 ),
               ],
             ),
@@ -132,55 +146,61 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
   Widget _row(BuildContext context, Asset a) {
     final theme = Theme.of(context);
-    final prices = _prices[a.symbol];
-    final price = _last[a.symbol] ?? prices?.last;
-    Widget trailing;
-    if (prices == null || price == null) {
-      trailing = const Text('---');
-    } else {
-      final change = (price - prices.first) / prices.first * 100;
-      final up = change >= 0;
-      final color = up ? kSparklineUpColor : kSparklineDownColor;
-      trailing = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SwmSparkline(
-            values: prices,
-            width: 90,
-            height: 32,
-            baseline: prices.first,
-            curved: true,
-          ),
-          const SizedBox(width: 12),
-          SizedBox(
-            width: 72,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  price.toStringAsFixed(pricePrecision(a.symbol)),
-                  style: theme.textTheme.bodyMedium,
-                ),
-                Text(
-                  '${up ? '+' : ''}${change.toStringAsFixed(2)}%',
-                  style: theme.textTheme.bodySmall?.copyWith(color: color),
-                ),
-                if (_marketStates[a.symbol] == 'closed')
-                  Text(
-                    'Closed',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: Colors.orange,
-                    ),
-                  ),
-              ],
+    final provider = context.read<WatchlistProvider>();
+    final isSelected = context.watch<AssetSelection>().asset.symbol == a.symbol;
+    Widget trailing = ValueListenableBuilder<(double?, String?)>(
+      valueListenable: provider.cellNotifier(a.symbol),
+      builder: (context, cell, _) {
+        final prices = provider.sparklines[a.symbol];
+        final price = cell.$1 ?? prices?.last;
+        if (prices == null || price == null) {
+          return const Text('---');
+        }
+        final change = (price - prices.first) / prices.first * 100;
+        final up = change >= 0;
+        final color = up ? kSparklineUpColor : kSparklineDownColor;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwmSparkline(
+              values: prices,
+              width: 90,
+              height: 32,
+              baseline: prices.first,
+              curved: true,
             ),
-          ),
-        ],
-      );
-    }
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 72,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    price.toStringAsFixed(pricePrecision(a.symbol)),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  Text(
+                    '${up ? '+' : ''}${change.toStringAsFixed(2)}%',
+                    style: theme.textTheme.bodySmall?.copyWith(color: color),
+                  ),
+                  if (cell.$2 == 'closed')
+                    Text(
+                      'Closed',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: Colors.orange,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
     return ListTile(
-      selected: a.symbol == selection.asset.symbol,
+      selected: isSelected,
       selectedTileColor: theme.colorScheme.primary.withValues(alpha: 0.08),
       onTap: () => selection.select(a),
       leading: CircleAvatar(

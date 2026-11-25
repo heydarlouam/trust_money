@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/helpers.dart';
@@ -99,11 +100,10 @@ class _TicketsScreenState extends State<TicketsScreen> {
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, i) {
           final ticket = _tickets[i];
-          return ListenableBuilder(
-            listenable: UnreadController.instance,
-            builder: (context, _) => _TicketCard(
+          return Consumer<UnreadController>(
+            builder: (context, unread, _) => _TicketCard(
               ticket: ticket,
-              unread: UnreadController.instance.unreadForTicket(ticket.id),
+              unread: unread.unreadForTicket(ticket.id),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) =>

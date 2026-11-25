@@ -1,12 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:provider/provider.dart';
 
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/core/text_formatters.dart';
 import 'package:trust_money/features/profile/admin_tickets_screen.dart';
+import 'package:trust_money/features/profile/profile_provider.dart';
 import 'package:trust_money/features/profile/profile_widgets.dart';
 import 'package:trust_money/features/profile/tickets_screen.dart';
 import 'package:trust_money/features/profile/unread_controller.dart';
@@ -47,12 +48,8 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   final _nameController = TextEditingController();
-  Map<String, dynamic>? _profile;
-  bool _loading = true;
-  bool _saving = false;
-  bool _editing = false;
-  String? _error;
-  String? _successMessage;
+  late final ProfileProvider _provider;
+  bool? _lastRole;
   final _adminEmailCtrl = TextEditingController();
   final _adminAmountCtrl = TextEditingController();
   List<Map<String, dynamic>> _users = [];
@@ -61,97 +58,58 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _adminError = false;
   Timer? _timer;
 
+  // Reads are forwarded to the feature provider so the build methods keep
+  // working unchanged; mutations go through ProfileProvider methods.
+  Map<String, dynamic>? get _profile => _provider.profile;
+  bool get _loading => _provider.loading;
+  bool get _saving => _provider.saving;
+  bool get _editing => _provider.editing;
+  String? get _error => _provider.error;
+  String? get _successMessage => _provider.successMessage;
+
   @override
   void initState() {
     super.initState();
-    _loadProfile();
+    _provider = ProfileProvider()..addListener(_onProfileChanged);
+    _provider.loadProfile();
     // همان الگوی ریل‌تایم صفحات Trading/Positions: پولینگ سبک برای
     // به‌روزرسانی خودکار بالانس و اطلاعات پروفایل بدون نیاز به رفرش دستی.
-    _timer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _loadProfile(silent: true),
-    );
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _autoRefresh());
+  }
+
+  Future<void> _autoRefresh() async {
+    await _provider.loadProfile(silent: true);
+    if (!mounted) return;
+    if (_provider.isAdmin) _loadUsers();
+  }
+
+  void _onProfileChanged() {
+    if (mounted) setState(() {});
+    final name = _provider.profile?['full_name'] as String?;
+    if (name != null && name != _nameController.text) {
+      _nameController.text = name;
+    }
+    final role = _provider.isAdmin;
+    if (role != _lastRole) {
+      _lastRole = role;
+      UnreadController.instance.initialize(admin: role);
+      if (role) _loadUsers();
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _provider.removeListener(_onProfileChanged);
+    _provider.dispose();
     _nameController.dispose();
     _adminEmailCtrl.dispose();
     _adminAmountCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadProfile({bool silent = false}) async {
-    if (!silent) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-    try {
-      final user = supabase.auth.currentUser;
-      if (user == null) return;
-      final data = await supabase
-          .from('profiles')
-          .select('id, full_name, balance, role, created_at')
-          .eq('id', user.id)
-          .single();
-      if (!mounted) return;
-      final newRole = data['role'] as String?;
-      final oldRole = _profile?['role'] as String?;
-      setState(() {
-        _profile = data;
-        _nameController.text = (data['full_name'] as String?) ?? '';
-        _loading = false;
-      });
-      if (newRole == 'admin') _loadUsers();
-      if (newRole != oldRole) {
-        UnreadController.instance.initialize(admin: newRole == 'admin');
-      }
-    } catch (e) {
-      if (!silent && mounted) {
-        setState(() {
-          _error = 'Failed to load profile.';
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _saveName() async {
-    final newName = _nameController.text.trim();
-    if (newName.isEmpty) {
-      setState(() => _error = 'Name cannot be empty.');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-      _successMessage = null;
-    });
-    try {
-      final user = supabase.auth.currentUser!;
-      await supabase
-          .from('profiles')
-          .update({'full_name': newName})
-          .eq('id', user.id);
-      await supabase.auth.updateUser(
-        UserAttributes(data: {'full_name': newName}),
-      );
-      setState(() {
-        _profile!['full_name'] = newName;
-        _editing = false;
-        _successMessage = 'Profile updated successfully.';
-      });
-      Future.delayed(const Duration(seconds: 3), () {
-        if (mounted) setState(() => _successMessage = null);
-      });
-    } catch (e) {
-      setState(() => _error = 'Failed to update profile.');
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+  Future<void> _submitName() async {
+    await _provider.saveName(_nameController.text.trim());
   }
 
   Future<void> _signOut() async {
@@ -202,7 +160,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               IconButton(
                 icon: const Icon(Icons.close, size: 18),
-                onPressed: () => setState(() => _error = null),
+                onPressed: () => _provider.clearError(),
               ),
             ],
           ),
@@ -253,13 +211,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         Icons.edit_outlined,
                         color: Colors.red.shade700,
                       ),
-                      onPressed: () {
-                        setState(() {
-                          _editing = true;
-                          _error = null;
-                          _successMessage = null;
-                        });
-                      },
+                      onPressed: () => _provider.beginEdit(),
                     ),
                 ],
               ),
@@ -280,18 +232,15 @@ class _ProfilePageState extends State<ProfilePage> {
                       onPressed: _saving
                           ? null
                           : () {
-                              setState(() {
-                                _editing = false;
-                                _error = null;
-                                _nameController.text =
-                                    (_profile?['full_name'] as String?) ?? '';
-                              });
+                              _provider.cancelEdit();
+                              _nameController.text =
+                                  (_profile?['full_name'] as String?) ?? '';
                             },
                       child: const Text('Cancel'),
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
-                      onPressed: _saving ? null : _saveName,
+                      onPressed: _saving ? null : _submitName,
                       child: _saving
                           ? const SizedBox(
                               height: 16,
@@ -408,18 +357,17 @@ class _ProfilePageState extends State<ProfilePage> {
       return [
         const _SectionHeader(icon: Icons.support_agent, title: 'Support'),
         const SizedBox(height: 10),
-        ListenableBuilder(
-          listenable: UnreadController.instance,
-          builder: (context, _) {
-            final unread = UnreadController.instance.totalUnread;
+        Consumer<UnreadController>(
+          builder: (context, unread, _) {
+            final count = unread.totalUnread;
             return ProfileModuleCard(
               icon: Icons.chat_bubble_outline,
               title: 'Support Tickets',
               subtitle: admin
                   ? 'Manage user support requests'
                   : 'Contact support and track your requests',
-              trailingBadge: unread > 0
-                  ? (unread >= 100 ? '99+' : '$unread')
+              trailingBadge: count > 0
+                  ? (count >= 100 ? '99+' : '$count')
                   : null,
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
@@ -561,13 +509,13 @@ class _ProfilePageState extends State<ProfilePage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: _loading ? null : _loadProfile,
+            onPressed: _loading ? null : _provider.loadProfile,
           ),
           IconButton(icon: const Icon(Icons.logout), onPressed: _signOut),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _loadProfile,
+        onRefresh: _provider.loadProfile,
         child: _loading
             ? const Center(child: CircularProgressIndicator())
             : LayoutBuilder(
@@ -720,7 +668,7 @@ class _ProfilePageState extends State<ProfilePage> {
         _adminMessage = 'Balance updated.';
         _adminError = false;
       });
-      await _loadProfile();
+      await _provider.loadProfile();
       _loadUsers();
     } catch (e) {
       setState(() {
@@ -768,7 +716,7 @@ class _ProfilePageState extends State<ProfilePage> {
           'p_reason': 'Admin top-up',
         },
       );
-      await _loadProfile();
+      await _provider.loadProfile();
       _loadUsers();
     } catch (e) {
       if (mounted) {
