@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:swm_chart/swm_chart.dart';
 import 'package:trust_money/app_toast.dart';
+import 'package:trust_money/instrument_utils.dart';
 import 'package:trust_money/biquote_stream.dart';
 import 'package:trust_money/order_model.dart';
 import 'package:uuid/uuid.dart';
@@ -464,7 +465,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                '${_symName(o.symbol)} ${o.side.toUpperCase()} ${o.size.toStringAsFixed(2)}',
+                                '${_symName(o.symbol)} ${o.side.toUpperCase()} ${formatSizeFor(o.symbol, o.size)}',
                                 style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w700,
@@ -697,37 +698,10 @@ int pricePrecision(String symbol) => switch (symbol) {
   _ => 2,
 };
 
-/// مشخصات معامله هر نماد — مطابق جدول `instruments` در Supabase.
-class InstrumentSpec {
-  const InstrumentSpec({required this.minSize, required this.stepSize});
-  final double minSize;
-  final double stepSize;
-}
-
-const Map<String, InstrumentSpec> kInstrumentSpecs = {
-  'BTCUSD': InstrumentSpec(minSize: 0.0001, stepSize: 0.0001),
-  'ETHUSD': InstrumentSpec(minSize: 0.001, stepSize: 0.001),
-  'UKOIL': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
-  'US30': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
-  'USOIL': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
-  'XAGUSD': InstrumentSpec(minSize: 0.1, stepSize: 0.1),
-  'XAUUSD': InstrumentSpec(minSize: 0.01, stepSize: 0.01),
-};
-
-InstrumentSpec instrumentSpecFor(String symbol) =>
-    kInstrumentSpecs[symbol] ??
-    const InstrumentSpec(minSize: 0.01, stepSize: 0.01);
-
-/// تعداد رقم اعشار لازم برای نمایش اندازه سفارش بر اساس گام نماد.
-int decimalsForStep(double step) {
-  final s = step.toString();
-  final i = s.indexOf('.');
-  return i < 0 ? 0 : s.length - i - 1;
-}
-
-/// کمیسیون تخمینی برای نمایش در UI — هماهنگ با فرمول سرور order_commission:
-/// (size / 0.01) × 0.40
-double commissionEstimate(double lots) => (lots / 0.01) * 0.40;
+// مشخصات نمادها (InstrumentSpec، kInstrumentSpecs، instrumentSpecFor،
+// decimalsForStep، commissionEstimate و کمک‌کننده‌های حجم) در ماژول مستقل
+// lib/instrument_utils.dart قرار دارند تا بدون نیاز به راه‌اندازی Supabase
+// قابل تست واحد باشند.
 
 // رنگ‌های تم تیره Trendo — هماهنگ با صفحه پوزیشن
 const kBgColor = Color(0xFF131722);
@@ -1627,7 +1601,11 @@ class _PositionsScreenState extends State<PositionsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _infoRow('Size', order.size.toStringAsFixed(2), textColor),
+                    _infoRow(
+                      'Size',
+                      formatSizeFor(order.symbol, order.size),
+                      textColor,
+                    ),
                     _infoRow('ID', order.id.substring(0, 8), textColor),
                     _infoRow(
                       'Opened at',
@@ -1753,10 +1731,25 @@ class _PositionsScreenState extends State<PositionsScreen> {
         : (o.entryPrice?.toStringAsFixed(precision) ?? '—');
     // PnL هر کارت فقط از داده همان سفارش خوانده می‌شود؛ floating_pnl حساب
     // تجمیعی است و نباید به هر موقعیت نسبت داده شود.
-    final pnl = o.pnl;
-    final up = pnl != null && pnl >= 0;
-    final pnlColor = up ? green : red;
     final last = _livePrices[o.symbol];
+    // PnL لحظه‌ای نمایشی — فقط برای پوزیشن‌های باز که قیمت زنده و
+    // contract_size معلوم دارند؛ مرجع قطعی همچنان سمت موتور/Supabase است.
+    // اگر در دسترس نبود، همان pnl ذخیره‌شدهٔ سفارش نمایش داده می‌شود
+    // (برای open معمولاً null → «—»).
+    final contractSize = _contractSizes[o.symbol];
+    final livePnl =
+        (isOpen && o.entryPrice != null && last != null && contractSize != null)
+        ? livePnlEstimate(
+            entryPrice: o.entryPrice!,
+            currentPrice: last,
+            size: o.size,
+            contractSize: contractSize,
+            isBuy: o.side == 'buy',
+          )
+        : null;
+    final pnlDisplay = livePnl ?? o.pnl;
+    final pnlDisplayUp = pnlDisplay != null && pnlDisplay >= 0;
+    final pnlDisplayColor = pnlDisplayUp ? green : red;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1790,7 +1783,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
               ),
               const SizedBox(width: 8),
               Text(
-                '${_symbolDisplayName(o.symbol)} ${o.size.toStringAsFixed(2)}',
+                '${_symbolDisplayName(o.symbol)} ${formatSizeFor(o.symbol, o.size)}',
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
@@ -1799,13 +1792,13 @@ class _PositionsScreenState extends State<PositionsScreen> {
               ),
               const Spacer(),
               Text(
-                pnl == null
+                pnlDisplay == null
                     ? '—'
-                    : '${up ? '+' : ''}\$${pnl.abs().toStringAsFixed(2)}',
+                    : '${pnlDisplayUp ? '+' : ''}\$${pnlDisplay.abs().toStringAsFixed(2)}',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
-                  color: pnlColor,
+                  color: pnlDisplayColor,
                 ),
               ),
             ],
@@ -2995,7 +2988,11 @@ class _TradingScreenState extends State<TradingScreen> {
   double? _balance;
   bool _liquidated = false;
   bool _submitting = false;
-  final _sizeCtrl = TextEditingController(text: '0.00');
+  late final TextEditingController _sizeCtrl;
+  // آخرین متن حجم به تفکیک نماد — برای برگرداندن بعد از تغییر نماد.
+  final Map<String, String> _rememberedSizes = {};
+  // جلوگیری از درخواست تکراری بارگذاری مشخصات نمادها (حداکثر یک بار).
+  bool _instrumentSpecsLoaded = false;
   final _priceCtrl = TextEditingController(text: '0.00');
   final _tpCtrl = TextEditingController(text: '0.00');
   final _slCtrl = TextEditingController(text: '0.00');
@@ -3033,6 +3030,10 @@ class _TradingScreenState extends State<TradingScreen> {
     _main = _createMain(_type);
     _chart.subscribeCrosshairMove(_onCrosshairMove);
     _chart.timeScale().subscribeVisibleLogicalRangeChange(_onRangeChange);
+    _sizeCtrl = TextEditingController(
+      text: _defaultSizeText(selection.asset.symbol),
+    );
+    _loadInstrumentSpecsFromSupabase();
     selection.addListener(_onAssetChanged);
     _connectStream();
     _startAuthedLoads();
@@ -3045,6 +3046,71 @@ class _TradingScreenState extends State<TradingScreen> {
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => _onHeartbeat());
   }
 
+  /// پیش‌فرض معتبر حجم برای نماد (min_size با دقت گام همان نماد).
+  String _defaultSizeText(String symbol) {
+    final spec = instrumentSpecFor(symbol);
+    if (spec == null) return '0.00';
+    return sizeText(spec.minSize, spec.stepSize);
+  }
+
+  /// بارگذاری min_size / step_size از جدول `instruments` در Supabase.
+  ///
+  /// - فقط بعد از احراز هویت اجرا می‌شود؛ قبل از ورود هیچ درخواستی ارسال
+  ///   نمی‌شود و پس از ورود توسط `_startAuthedLoads` اجرا می‌شود.
+  /// - حداکثر یک بار در هر اجرای برنامه اجرا می‌شود (جلوگیری از درخواست
+  ///   تکراری).
+  /// - در صورت خطا یا عدم دسترسی خواندن، مقادیر ثابت تأییدشده
+  ///   (kInstrumentSpecs) به‌عنوان fallback حفظ می‌شوند.
+  /// - پس از بارگذاری موفق، حجم فعلی نماد انتخاب‌شده دوباره با مشخصات تازه
+  ///   اعتبارسنجی می‌شود و اگر معتبر نبود به min_size همان نماد برمی‌گردد.
+  Future<void> _loadInstrumentSpecsFromSupabase() async {
+    if (_instrumentSpecsLoaded) return;
+    if (supabase.auth.currentSession == null) return;
+    _instrumentSpecsLoaded = true;
+    try {
+      final res = await supabase
+          .from('instruments')
+          .select('symbol, min_size, max_size, step_size');
+      final specs = <String, InstrumentSpec>{};
+      for (final row in res as List) {
+        final map = row as Map;
+        final sym = map['symbol'] as String?;
+        final minSize = (map['min_size'] as num?)?.toDouble();
+        final maxSize = (map['max_size'] as num?)?.toDouble();
+        final stepSize = (map['step_size'] as num?)?.toDouble();
+        if (sym != null &&
+            minSize != null &&
+            maxSize != null &&
+            stepSize != null &&
+            minSize > 0 &&
+            maxSize > 0 &&
+            maxSize >= minSize &&
+            stepSize > 0) {
+          specs[sym] = InstrumentSpec(
+            minSize: minSize,
+            maxSize: maxSize,
+            stepSize: stepSize,
+          );
+        }
+      }
+      if (specs.isNotEmpty) {
+        applyRuntimeInstrumentSpecs(specs);
+        // اعتبارسنجی مجدد حجم فعلی با مشخصات تازه بارگذاری‌شده.
+        final curSymbol = selection.asset.symbol;
+        final curSpec = instrumentSpecFor(curSymbol);
+        if (curSpec != null) {
+          final lots = double.tryParse(_sizeCtrl.text);
+          if (lots == null || !isValidSize(lots, curSpec)) {
+            _sizeCtrl.text = sizeText(curSpec.minSize, curSpec.stepSize);
+            if (mounted) setState(() {});
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('_loadInstrumentSpecsFromSupabase failed: $e');
+    }
+  }
+
   /// بارگذاری‌های وابسته به حساب کاربری. اگر هنوز وارد نشده باشیم، منتظر
   /// رویداد ورود می‌مانیم تا بلافاصله بعد از ورود اجرا شوند (و قبل از ورود
   /// هیچ درخواستی به Supabase ارسال نمی‌شود).
@@ -3054,6 +3120,7 @@ class _TradingScreenState extends State<TradingScreen> {
     _authSub = supabase.auth.onAuthStateChange.listen((auth) {
       final hasSession = auth.session != null;
       if (hasSession && !signedIn && mounted) {
+        _loadInstrumentSpecsFromSupabase();
         _loadBalance();
         _setupProfileRealtime();
         _loadOrdersForChart().then((_) {
@@ -3175,13 +3242,15 @@ class _TradingScreenState extends State<TradingScreen> {
     // اعتبارسنجی اولیه حجم مطابق مشخصات نماد (min_size / step_size)؛
     // اعتبارسنجی نهایی همچنان با RPC place_order است.
     final spec = instrumentSpecFor(selection.asset.symbol);
-    final alignedLots = (lots / spec.stepSize).roundToDouble();
-    if (lots < spec.minSize ||
-        (alignedLots * spec.stepSize - lots).abs() > 1e-9) {
+    if (spec == null) {
+      showTopToast(context, 'Unknown symbol. Cannot place order.', info: true);
+      return false;
+    }
+    if (!isValidSize(lots, spec)) {
       showTopToast(
         context,
-        'Size must be at least ${spec.minSize} and a multiple of '
-        '${spec.stepSize}',
+        'Size must be between ${spec.minSize} and ${spec.maxSize} and a '
+        'multiple of ${spec.stepSize}',
         info: true,
       );
       return false;
@@ -3378,6 +3447,30 @@ class _TradingScreenState extends State<TradingScreen> {
       _stream.unsubscribe([oldSymbol]);
     }
     _subscribedSymbol = newSymbol;
+    // حجم فعلی را برای نماد قبلی به خاطر می‌سپاریم و برای نماد جدید مقدار
+    // معتبر (به‌خاطر سپرده‌شده یا پیش‌فرض min_size) برمی‌گردانیم تا هرگز
+    // حجم نامعتبر برای نماد جدید ارسال نشود.
+    if (oldSymbol != null && oldSymbol != newSymbol) {
+      final prevText = _sizeCtrl.text.trim();
+      if (prevText.isNotEmpty) _rememberedSizes[oldSymbol] = prevText;
+    }
+    final spec = instrumentSpecFor(newSymbol);
+    final remembered = _rememberedSizes[newSymbol];
+    if (remembered != null && spec != null) {
+      // قبل از بازیابی، حجم ذخیره‌شده با مشخصات نماد جدید اعتبارسنجی
+      // می‌شود؛ نامعتبر بودن منجر به گرد کردن بی‌صدای حجم نمی‌شود و به
+      // جای آن min_size همان نماد قرار می‌گیرد.
+      final rememberedLots = double.tryParse(remembered);
+      if (rememberedLots != null && isValidSize(rememberedLots, spec)) {
+        _sizeCtrl.text = remembered.trim();
+      } else {
+        _sizeCtrl.text = sizeText(spec.minSize, spec.stepSize);
+      }
+    } else if (spec != null) {
+      _sizeCtrl.text = sizeText(spec.minSize, spec.stepSize);
+    } else {
+      _sizeCtrl.text = '0.00';
+    }
     _stream.subscribe([newSymbol]);
     _chart.removeSeries(_main);
     _main = _createMain(_type);
@@ -3509,7 +3602,8 @@ class _TradingScreenState extends State<TradingScreen> {
               lineWidth: 2,
               lineStyle: LineStyle.solid,
               axisLabelVisible: true,
-              title: '${isBuy ? "BUY" : "SELL"} ${o.size}',
+              title:
+                  '${isBuy ? "BUY" : "SELL"} ${formatSizeFor(o.symbol, o.size)}',
             ),
           ),
         );
@@ -3566,7 +3660,7 @@ class _TradingScreenState extends State<TradingScreen> {
                   ? SeriesMarkerShape.arrowUp
                   : SeriesMarkerShape.arrowDown,
               color: isBuy ? const Color(0xFF26A69A) : const Color(0xFFEF5350),
-              text: '${isBuy ? "B" : "S"} ${o.size}',
+              text: '${isBuy ? "B" : "S"} ${formatSizeFor(o.symbol, o.size)}',
             ),
           );
         }
@@ -3967,14 +4061,18 @@ class _TradingScreenState extends State<TradingScreen> {
   }
 
   /// Compact trade bar rendered below the chart: market BUY / SELL with a
-  /// Lots field (step 0.01) in between, plus symbol price and balance.
+  /// Lots field (stepping by the instrument step_size) in between, plus
+  /// symbol price and balance.
   Widget _buildTradeBar(BuildContext context, int precision) {
     final surface = Theme.of(context).colorScheme.surface;
     final divider = Theme.of(context).dividerColor;
     final symbol = selection.asset.symbol;
     final price =
         _livePrices[symbol] ?? (_bars.isEmpty ? null : _bars.last.close);
-    final lots = double.tryParse(_sizeCtrl.text) ?? 0;
+    final lots = double.tryParse(_sizeCtrl.text);
+    final estCommission = lots == null
+        ? null
+        : commissionEstimateOrNull(symbol, lots);
     return Container(
       decoration: BoxDecoration(
         color: surface,
@@ -4075,7 +4173,7 @@ class _TradingScreenState extends State<TradingScreen> {
                             Icons.remove_circle_outline,
                             size: 22,
                           ),
-                          onPressed: () => _stepSize(-0.01),
+                          onPressed: () => _stepSize(-1),
                         ),
                         SizedBox(
                           width: 84,
@@ -4089,19 +4187,25 @@ class _TradingScreenState extends State<TradingScreen> {
                               labelText: 'Lots',
                               isDense: true,
                             ),
+                            onChanged: (v) {
+                              _rememberedSizes[selection.asset.symbol] = v;
+                              setState(() {});
+                            },
                           ),
                         ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           tooltip: 'Increase size by one step',
                           icon: const Icon(Icons.add_circle_outline, size: 22),
-                          onPressed: () => _stepSize(0.01),
+                          onPressed: () => _stepSize(1),
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Commission: \$${commissionEstimate(lots).toStringAsFixed(2)}',
+                      estCommission == null
+                          ? 'Estimated Commission: —'
+                          : 'Estimated Commission: \$${estCommission.toStringAsFixed(2)}',
                       style: TextStyle(fontSize: 11, color: kGreyText),
                     ),
                   ],
@@ -4141,13 +4245,15 @@ class _TradingScreenState extends State<TradingScreen> {
     );
   }
 
-  /// Adjusts the Lots field by one step of the instrument, never below min_size.
-  void _stepSize(double delta) {
+  /// Adds [steps] (signed count of instrument steps) to the Lots field,
+  /// never going below min_size. The stepper buttons pass ±1 (one full step).
+  void _stepSize(int steps) {
     final spec = instrumentSpecFor(selection.asset.symbol);
-    var cur = double.tryParse(_sizeCtrl.text) ?? 0;
-    cur += delta * spec.stepSize;
-    if (cur < spec.minSize) cur = spec.minSize;
-    _sizeCtrl.text = cur.toStringAsFixed(decimalsForStep(spec.stepSize));
+    if (spec == null) return;
+    final cur = double.tryParse(_sizeCtrl.text) ?? 0;
+    final next = stepFrom(cur, steps, spec);
+    _sizeCtrl.text = sizeText(next, spec.stepSize);
+    _rememberedSizes[selection.asset.symbol] = _sizeCtrl.text;
     setState(() {});
   }
 
@@ -4187,10 +4293,13 @@ class _TradingScreenState extends State<TradingScreen> {
     double delta, {
     required int precision,
     double min = 0,
+    double max = double.infinity,
   }) {
     var v = double.tryParse(ctrl.text) ?? 0;
+    if (v > max) v = max;
     v += delta;
     if (v < min) v = min;
+    if (v > max) v = max;
     ctrl.text = v.toStringAsFixed(precision);
     setState(() {});
   }
@@ -4212,6 +4321,7 @@ class _TradingScreenState extends State<TradingScreen> {
 
   Widget _buildOrderPanel(BuildContext context, int precision) {
     final symbol = selection.asset.symbol;
+    final spec = instrumentSpecFor(symbol);
     final lastPrice =
         _livePrices[symbol] ?? (_bars.isEmpty ? null : _bars.last.close);
     final showPrice = _orderType != 'market';
@@ -4242,7 +4352,9 @@ class _TradingScreenState extends State<TradingScreen> {
       required int fieldPrecision,
       double step = 0.01,
       double min = 0,
+      double max = double.infinity,
       bool livePlus = false,
+      ValueChanged<String>? onChanged,
     }) {
       return Container(
         decoration: BoxDecoration(
@@ -4254,8 +4366,13 @@ class _TradingScreenState extends State<TradingScreen> {
           children: [
             IconButton(
               icon: const Icon(Icons.remove, size: 18, color: textColor),
-              onPressed: () =>
-                  _stepCtrl(ctrl, -step, precision: fieldPrecision, min: min),
+              onPressed: () => _stepCtrl(
+                ctrl,
+                -step,
+                precision: fieldPrecision,
+                min: min,
+                max: max,
+              ),
             ),
             Expanded(
               child: TextField(
@@ -4274,6 +4391,7 @@ class _TradingScreenState extends State<TradingScreen> {
                   isDense: true,
                   contentPadding: EdgeInsets.zero,
                 ),
+                onChanged: onChanged,
               ),
             ),
             IconButton(
@@ -4289,6 +4407,7 @@ class _TradingScreenState extends State<TradingScreen> {
                       step,
                       precision: fieldPrecision,
                       min: min,
+                      max: max,
                     ),
             ),
           ],
@@ -4450,11 +4569,14 @@ class _TradingScreenState extends State<TradingScreen> {
             label('Size:'),
             numRow(
               _sizeCtrl,
-              fieldPrecision: decimalsForStep(
-                instrumentSpecFor(symbol).stepSize,
-              ),
-              step: instrumentSpecFor(symbol).stepSize,
-              min: instrumentSpecFor(symbol).minSize,
+              fieldPrecision: spec == null ? 2 : decimalsForStep(spec.stepSize),
+              step: spec?.stepSize ?? 0,
+              min: spec?.minSize ?? 0,
+              max: spec?.maxSize ?? double.infinity,
+              onChanged: (v) {
+                _rememberedSizes[symbol] = v;
+                setState(() {});
+              },
             ),
 
             // --- دکمه Place ---
