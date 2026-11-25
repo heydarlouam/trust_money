@@ -46,16 +46,24 @@ const List<Asset> kAssets = [
     symbol: 'US30',
     displayName: 'Dow Jones',
     shortName: 'US30',
-    imageUrl: 'https://file.trendofx.com/broker/img/us30.png',
+    imageUrl: 'https://file.trendofx.com/broker/img/usd.png',
     icon: Icons.trending_up,
     color: Color(0xFF1565C0),
+  ),
+
+  Asset(
+    symbol: 'ETHUSD',
+    displayName: 'Ethereum',
+    shortName: 'ETH',
+    imageUrl: 'https://file.trendofx.com/broker/img/ethereum3.png',
+    icon: Icons.circle,
+    color: Color(0xFF627EEA),
   ),
   Asset(
     symbol: 'BTCUSD',
     displayName: 'Bitcoin',
     shortName: 'BTC',
-    imageUrl:
-        'https://fa.trendo.com/wp-content/webp-express/webp-images/uploads/2026/06/bitcoin3-1.png.webp',
+    imageUrl: 'https://file.trendofx.com/broker/img/bitcoin3.png',
     icon: Icons.currency_bitcoin,
     color: Color(0xFFF7931A),
   ),
@@ -63,7 +71,7 @@ const List<Asset> kAssets = [
     symbol: 'UKOIL',
     displayName: 'Brent Crude',
     shortName: 'BRENT',
-    imageUrl: 'https://file.trendofx.com/broker/img/ukousd.png',
+    imageUrl: 'https://file.trendofx.com/broker/img/Oil.png',
     icon: Icons.local_gas_station,
     color: Color(0xFF2E7D32),
   ),
@@ -71,18 +79,9 @@ const List<Asset> kAssets = [
     symbol: 'USOIL',
     displayName: 'WTI Crude',
     shortName: 'WTI',
-    imageUrl: 'https://file.trendofx.com/broker/img/usousd.png',
+    imageUrl: 'https://file.trendofx.com/broker/img/Oil.png',
     icon: Icons.local_gas_station,
     color: Color(0xFF1B5E20),
-  ),
-
-  Asset(
-    symbol: 'ETHUSD',
-    displayName: 'Ethereum',
-    shortName: 'ETH',
-    imageUrl: 'https://file.trendofx.com/broker/img/ethusd.png',
-    icon: Icons.circle,
-    color: Color(0xFF627EEA),
   ),
 ];
 
