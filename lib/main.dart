@@ -10,6 +10,12 @@ import 'package:trust_money/app_toast.dart';
 import 'package:trust_money/instrument_utils.dart';
 import 'package:trust_money/biquote_stream.dart';
 import 'package:trust_money/order_model.dart';
+import 'package:trust_money/profile_widgets.dart';
+import 'package:trust_money/deposit_screen.dart';
+import 'package:trust_money/withdraw_screen.dart';
+import 'package:trust_money/transactions_screen.dart';
+import 'package:trust_money/tickets_screen.dart';
+import 'package:trust_money/text_formatters.dart';
 import 'package:uuid/uuid.dart';
 
 // ============================================================
@@ -48,803 +54,6 @@ String orderErrorMessage(Object e, {String fallback = 'Error'}) {
     return 'Profile not found. Please contact support.';
   }
   return '$fallback: $e';
-}
-
-class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key});
-  @override
-  State<HistoryScreen> createState() => _HistoryScreenState();
-}
-
-class _HistoryScreenState extends State<HistoryScreen> {
-  List<OrderModel> _orders = [];
-  bool _loading = true;
-  String _timeFilter = 'all'; // all | today | week | month | threemonths
-  RealtimeChannel? _realtimeChannel;
-  bool _loggedIn = false;
-  StreamSubscription<AuthState>? _authSub;
-
-  @override
-  void initState() {
-    super.initState();
-    _loggedIn = supabase.auth.currentSession != null;
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
-      if (!mounted) return;
-      final hasSession = auth.session != null;
-      if (hasSession == _loggedIn) return;
-      setState(() => _loggedIn = hasSession);
-      if (hasSession) {
-        _loadOrders();
-        _setupRealtime();
-      } else {
-        _realtimeChannel?.unsubscribe();
-        _realtimeChannel = null;
-        setState(() {
-          _orders = [];
-          _loading = false;
-        });
-      }
-    });
-    if (_loggedIn) {
-      _loadOrders();
-      _setupRealtime();
-    }
-  }
-
-  @override
-  void dispose() {
-    _realtimeChannel?.unsubscribe();
-    _authSub?.cancel();
-    super.dispose();
-  }
-
-  void _setupRealtime() {
-    _realtimeChannel = supabase
-        .channel('public:orders')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
-          schema: 'public',
-          table: 'orders',
-          callback: (payload) {
-            _loadOrders();
-          },
-        )
-        .subscribe();
-  }
-
-  Future<void> _loadOrders() async {
-    if (supabase.auth.currentUser == null) {
-      setState(() {
-        _orders = [];
-        _loading = false;
-      });
-      return;
-    }
-    setState(() => _loading = true);
-    try {
-      final res = await supabase.rpc('get_orders', params: {'p_status': null});
-      setState(() {
-        _orders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
-        _loading = false;
-      });
-    } catch (e) {
-      debugPrint('Error loading orders: $e');
-      setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _closeOrder(OrderModel order) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Close ${order.symbol}'),
-        content: const Text('Close at current market price (server-side).'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Close Order'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      try {
-        await supabase.rpc('close_order', params: {'p_order_id': order.id});
-        if (mounted) {
-          showTopToast(context, 'Close request sent to engine', ok: true);
-        }
-        _loadOrders();
-      } catch (e) {
-        if (mounted) {
-          showTopToast(context, orderErrorMessage(e));
-        }
-      }
-    }
-  }
-
-  Future<void> _cancelOrder(OrderModel order) async {
-    try {
-      await supabase.rpc('cancel_order', params: {'p_id': order.id});
-      _loadOrders();
-    } catch (e) {
-      if (mounted) {
-        showTopToast(context, orderErrorMessage(e));
-      }
-    }
-  }
-
-  Future<void> _editOrder(OrderModel order) async {
-    // تعریف کنترلرها در ابتدای متد برای جلوگیری از خطای Undefined
-    final tpCtrl = TextEditingController(
-      text: order.takeProfit?.toString() ?? '',
-    );
-    final slCtrl = TextEditingController(
-      text: order.stopLoss?.toString() ?? '',
-    );
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Edit ${order.symbol}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: tpCtrl,
-              decoration: const InputDecoration(labelText: 'Take Profit'),
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: slCtrl,
-              decoration: const InputDecoration(labelText: 'Stop Loss'),
-              keyboardType: TextInputType.number,
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      try {
-        // اصلاح نام پارامترها برای هماهنگی با تابع دیتابیس
-        await supabase.rpc(
-          'edit_order',
-          params: {
-            'p_order_id': order.id,
-            'p_take_profit': tpCtrl.text.isEmpty
-                ? null
-                : double.parse(tpCtrl.text),
-            'p_stop_loss': slCtrl.text.isEmpty
-                ? null
-                : double.parse(slCtrl.text),
-          },
-        );
-        _loadOrders();
-      } catch (e) {
-        if (mounted) {
-          showTopToast(context, orderErrorMessage(e));
-        }
-      }
-    }
-  }
-
-  @override
-  @override
-  Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final visible = _orders
-        .where((o) => _matchesTime(o.createdAt, now))
-        .toList();
-    final closed = visible.where((o) => o.status == 'closed').toList();
-    final totalProfit = closed.fold<double>(0, (s, o) => s + (o.pnl ?? 0));
-    final bySymbol = <String, double>{};
-    for (final o in closed) {
-      bySymbol[o.symbol] = (bySymbol[o.symbol] ?? 0) + (o.pnl ?? 0);
-    }
-    const upColor = Color(0xFF26A69A);
-    const downColor = Color(0xFFEF5350);
-
-    if (!_loggedIn) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('History')),
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.lock_outline, size: 48, color: Colors.white24),
-              const SizedBox(height: 16),
-              const Text(
-                'Please sign in to view your order history',
-                style: TextStyle(color: Colors.white70, fontSize: 15),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return Scaffold(
-      appBar: AppBar(title: const Text('History')),
-      body: Column(
-        children: [
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                for (final f in const [
-                  ('all', 'All'),
-                  ('today', 'Today'),
-                  ('week', 'Week'),
-                  ('month', 'Month'),
-                  ('threemonths', '3 months'),
-                ]) ...[
-                  ChoiceChip(
-                    label: Text(f.$2, style: const TextStyle(fontSize: 12)),
-                    selected: _timeFilter == f.$1,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => setState(() => _timeFilter = f.$1),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: kCardColor,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: kBorderColor),
-              ),
-              child: Row(
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Total profit',
-                        style: TextStyle(fontSize: 12, color: kGreyText),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${totalProfit >= 0 ? '+' : ''}\$${totalProfit.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: totalProfit >= 0 ? upColor : downColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  if (_loading)
-                    const CircularProgressIndicator(strokeWidth: 2)
-                  else
-                    Text(
-                      '${visible.length} trades',
-                      style: TextStyle(fontSize: 12, color: kGreyText),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (bySymbol.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Symbols',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  for (final e in bySymbol.entries)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        children: [
-                          Text(
-                            _symName(e.key),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: kGreyText.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              e.key.toLowerCase(),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: Colors.grey,
-                              ),
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            '${e.value >= 0 ? '+' : ''}\$${e.value.toStringAsFixed(2)}',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: e.value >= 0 ? upColor : downColor,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : visible.isEmpty
-                ? const Center(child: Text('No orders found'))
-                : ListView.builder(
-                    padding: const EdgeInsets.only(top: 8, bottom: 16),
-                    itemCount: visible.length,
-                    itemBuilder: (ctx, i) {
-                      final o = visible[i];
-                      final pnl = o.status == 'closed' ? o.pnl : null;
-                      final pnlColor = (pnl ?? 0) >= 0 ? upColor : downColor;
-                      final statusColor = o.status == 'closed'
-                          ? upColor
-                          : o.status == 'cancelled'
-                          ? Colors.grey
-                          : Theme.of(context).colorScheme.primary;
-                      return Card(
-                        margin: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    _fmtDate(o.createdAt),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: kGreyText,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    o.status.toUpperCase(),
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: statusColor,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    pnl == null
-                                        ? '—'
-                                        : '${pnl >= 0 ? '+' : ''}\$${pnl.abs().toStringAsFixed(2)}',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                      color: pnlColor,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                '${_symName(o.symbol)} ${o.side.toUpperCase()} ${formatSizeFor(o.symbol, o.size)}',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${o.status == 'pending' ? (o.pendingPrice?.toStringAsFixed(2) ?? '—') : (o.entryPrice?.toStringAsFixed(2) ?? '—')} → ${o.exitPrice?.toStringAsFixed(2) ?? (o.status == 'open' ? 'open' : '---')}',
-                                style: TextStyle(
-                                  color: kGreyText,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  Text(
-                                    'S/L: ${o.stopLoss ?? '-'}',
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Text(
-                                    'T/P: ${o.takeProfit ?? '-'}',
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    'Lev ×${o.leverage} • Commission: \$${o.commission.toStringAsFixed(2)}',
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                ],
-                              ),
-
-                              if (o.status == 'open')
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    OutlinedButton(
-                                      onPressed: () => _closeOrder(o),
-                                      child: const Text('CLOSE'),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    OutlinedButton(
-                                      onPressed: () => _editOrder(o),
-                                      child: const Text('EDIT'),
-                                    ),
-                                  ],
-                                ),
-                              if (o.status == 'pending')
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    OutlinedButton(
-                                      onPressed: () => _cancelOrder(o),
-                                      child: const Text('CANCEL'),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    OutlinedButton(
-                                      onPressed: () => _editOrder(o),
-                                      child: const Text('EDIT'),
-                                    ),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  bool _matchesTime(DateTime? t, DateTime now) {
-    switch (_timeFilter) {
-      case 'today':
-        return t != null &&
-            t.year == now.year &&
-            t.month == now.month &&
-            t.day == now.day;
-      case 'week':
-        return t != null && !t.isBefore(now.subtract(const Duration(days: 7)));
-      case 'month':
-        return t != null && !t.isBefore(DateTime(now.year, now.month, 1));
-      case 'threemonths':
-        return t != null && !t.isBefore(DateTime(now.year, now.month - 2, 1));
-      default:
-        return true;
-    }
-  }
-
-  String _symName(String symbol) {
-    const map = {
-      'XAUUSD': 'GOLD',
-      'XAGUSD': 'SILVER',
-      'BTCUSD': 'BITCOIN',
-      'ETHUSD': 'ETHEREUM',
-      'EURUSD': 'EUR/USD',
-      'GBPUSD': 'GBP/USD',
-      'UKOIL': 'BRENT OIL',
-      'USOIL': 'WTI OIL',
-      'US30': 'DOW JONES',
-    };
-    return map[symbol] ?? symbol;
-  }
-
-  String _fmtDate(DateTime? dt) {
-    if (dt == null) return '—';
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${months[dt.month - 1]} ${dt.day} ${two(dt.hour)}:${two(dt.minute)}';
-  }
-}
-
-// ============================================================
-// ۳. کلاس‌های دارایی و انتخاب
-// ============================================================
-class Asset {
-  final String symbol;
-  final String displayName;
-  final String shortName;
-  final String imageUrl;
-  final String? quoteImageUrl;
-  final IconData icon;
-  final Color color;
-
-  const Asset({
-    required this.symbol,
-    required this.displayName,
-    required this.shortName,
-    required this.imageUrl,
-    this.quoteImageUrl,
-    required this.icon,
-    required this.color,
-  });
-}
-
-const List<Asset> kAssets = [
-  Asset(
-    symbol: 'XAUUSD',
-    displayName: 'Gold',
-    shortName: 'XAU',
-    imageUrl: 'https://file.trendofx.com/broker/img/xauusd12.png',
-    icon: Icons.monetization_on,
-    color: Color(0xFFFFC107),
-  ),
-  Asset(
-    symbol: 'XAGUSD',
-    displayName: 'Silver',
-    shortName: 'XAG',
-    imageUrl: 'https://file.trendofx.com/broker/img/xagusd3.png',
-    icon: Icons.circle,
-    color: Color(0xFFB0BEC5),
-  ),
-  Asset(
-    symbol: 'US30',
-    displayName: 'Dow Jones',
-    shortName: 'US30',
-    imageUrl: 'https://file.trendofx.com/broker/img/us30.png',
-    icon: Icons.trending_up,
-    color: Color(0xFF1565C0),
-  ),
-  Asset(
-    symbol: 'BTCUSD',
-    displayName: 'Bitcoin',
-    shortName: 'BTC',
-    imageUrl:
-        'https://fa.trendo.com/wp-content/webp-express/webp-images/uploads/2026/06/bitcoin3-1.png.webp',
-    icon: Icons.currency_bitcoin,
-    color: Color(0xFFF7931A),
-  ),
-  Asset(
-    symbol: 'UKOIL',
-    displayName: 'Brent Crude',
-    shortName: 'BRENT',
-    imageUrl: 'https://file.trendofx.com/broker/img/ukousd.png',
-    icon: Icons.local_gas_station,
-    color: Color(0xFF2E7D32),
-  ),
-  Asset(
-    symbol: 'USOIL',
-    displayName: 'WTI Crude',
-    shortName: 'WTI',
-    imageUrl: 'https://file.trendofx.com/broker/img/usousd.png',
-    icon: Icons.local_gas_station,
-    color: Color(0xFF1B5E20),
-  ),
-
-  Asset(
-    symbol: 'ETHUSD',
-    displayName: 'Ethereum',
-    shortName: 'ETH',
-    imageUrl: 'https://file.trendofx.com/broker/img/ethusd.png',
-    icon: Icons.circle,
-    color: Color(0xFF627EEA),
-  ),
-];
-
-class AssetSelection extends ChangeNotifier {
-  Asset _asset = kAssets.first;
-  Asset get asset => _asset;
-  void select(Asset asset) {
-    if (asset.symbol == _asset.symbol) return;
-    _asset = asset;
-    notifyListeners();
-  }
-}
-
-final AssetSelection selection = AssetSelection();
-
-int pricePrecision(String symbol) => switch (symbol) {
-  'EURUSD' || 'GBPUSD' => 5,
-  'UKOIL' || 'USOIL' => 3,
-  'US30' => 2,
-  _ => 2,
-};
-
-// مشخصات نمادها (InstrumentSpec، kInstrumentSpecs، instrumentSpecFor،
-// decimalsForStep، commissionEstimate و کمک‌کننده‌های حجم) در ماژول مستقل
-// lib/instrument_utils.dart قرار دارند تا بدون نیاز به راه‌اندازی Supabase
-// قابل تست واحد باشند.
-
-// رنگ‌های تم تیره Trendo — هماهنگ با صفحه پوزیشن
-const kBgColor = Color(0xFF131722);
-const kCardColor = Color(0xFF1E222D);
-const kBorderColor = Color(0xFF2A2E39);
-const kTextColor = Colors.white;
-const kGreyText = Color(0xFF787B86);
-
-// لوریج ثابت سیستم — همه سفارش‌ها با این لوریج ثبت می‌شوند
-const int kDefaultLeverage = 300;
-
-PriceFormat priceFormatFor(String symbol) {
-  final p = pricePrecision(symbol);
-  return PriceFormat.price(precision: p, minMove: 1 / math.pow(10, p));
-}
-
-// ============================================================
-// ۴. سرویس Biquote
-// ============================================================
-class MarketData {
-  const MarketData(this.bars, this.volumes);
-  final List<CandlestickData> bars;
-  final List<double> volumes;
-  bool get hasVolume => volumes.any((v) => v > 0);
-  static const empty = MarketData([], []);
-}
-
-class BiquoteService {
-  static const String _baseUrl = 'https://biquote.io/api';
-
-  static Future<MarketData> fetchCandles({
-    required String symbol,
-    required String interval,
-    int limit = 500,
-  }) async {
-    final url = '$_baseUrl/$symbol/ohlc?interval=$interval&limit=$limit';
-    try {
-      final res = await http
-          .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) return MarketData.empty;
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final bars = data['bars'] as List<dynamic>? ?? [];
-      final byTime = <int, (CandlestickData, double)>{};
-      for (final bar in bars) {
-        final b = bar as Map<String, dynamic>;
-        final t =
-            DateTime.parse(b['openTime'] as String).millisecondsSinceEpoch ~/
-            1000;
-        final v = b['volume'] ?? b['tickVolume'] ?? b['vol'] ?? b['v'];
-        byTime[t] = (
-          CandlestickData(
-            time: t,
-            open: (b['open'] as num).toDouble(),
-            high: (b['high'] as num).toDouble(),
-            low: (b['low'] as num).toDouble(),
-            close: (b['close'] as num).toDouble(),
-          ),
-          v is num ? v.toDouble() : 0.0,
-        );
-      }
-      final times = byTime.keys.toList()..sort();
-      return MarketData(
-        [for (final t in times) byTime[t]!.$1],
-        [for (final t in times) byTime[t]!.$2],
-      );
-    } catch (e) {
-      return MarketData.empty;
-    }
-  }
-
-  static Future<double?> fetchLatestPrice(String symbol) async {
-    try {
-      final res = await http
-          .get(Uri.parse('$_baseUrl/$symbol'))
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return null;
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return (data['mid'] as num?)?.toDouble() ??
-          (data['last'] as num?)?.toDouble() ??
-          (data['price'] as num?)?.toDouble();
-    } catch (e) {
-      return null;
-    }
-  }
-}
-
-const List<String> kChartIntervals = [
-  '1m',
-  '3m',
-  '5m',
-  '15m',
-  '30m',
-  '1h',
-  '2h',
-  '4h',
-  '6h',
-  '8h',
-  '12h',
-  '1D',
-];
-
-// interval -> seconds lookup (full set)
-const Map<String, int> kIntervalSeconds = {
-  '1m': 60,
-  '3m': 180,
-  '5m': 300,
-  '15m': 900,
-  '30m': 1800,
-  '1h': 3600,
-  '2h': 7200,
-  '4h': 14400,
-  '6h': 21600,
-  '8h': 28800,
-  '12h': 43200,
-  '1D': 86400,
-};
-
-CandlestickData? mergeTick(
-  CandlestickData last,
-  double price,
-  String interval,
-) {
-  final lastTime = last.time.toInt();
-  final tf = kIntervalSeconds[interval] ?? 0;
-  final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-  final steps = tf == 0 ? 0 : math.max(0, (now - lastTime) ~/ tf);
-  if (steps == 0) {
-    return CandlestickData(
-      time: lastTime,
-      open: last.open,
-      high: math.max(last.high, price),
-      low: math.min(last.low, price),
-      close: price,
-    );
-  }
-  return CandlestickData(
-    time: lastTime + steps * tf,
-    open: last.close,
-    high: math.max(last.close, price),
-    low: math.min(last.close, price),
-    close: price,
-  );
 }
 
 // ============================================================
@@ -907,6 +116,23 @@ class MyApp extends StatelessWidget {
           labelStyle: const TextStyle(color: kTextColor),
           secondaryLabelStyle: const TextStyle(color: Colors.white),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: kCardColor,
+          indicatorColor: Colors.red.withValues(alpha: 0.14),
+          iconTheme: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            return IconThemeData(
+              color: selected ? Colors.red.shade400 : kGreyText,
+            );
+          }),
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            return TextStyle(
+              color: selected ? Colors.red.shade400 : kGreyText,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            );
+          }),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
@@ -1015,1056 +241,6 @@ class _HomeScreenState extends State<HomeScreen> {
           NavigationDestination(icon: Icon(Icons.history), label: 'History'),
           NavigationDestination(icon: Icon(Icons.person), label: 'Profile'),
         ],
-      ),
-    );
-  }
-}
-
-// ============================================================
-// ۷. PositionsScreen — Account summary & open/pending orders
-// (Trendo-style dark theme)
-// ============================================================
-class PositionsScreen extends StatefulWidget {
-  const PositionsScreen({super.key});
-  @override
-  State<PositionsScreen> createState() => _PositionsScreenState();
-}
-
-class _PositionsScreenState extends State<PositionsScreen> {
-  Map<String, dynamic>? _summary;
-  String? _summaryError;
-  List<OrderModel> _myOrders = [];
-  final Map<String, double?> _livePrices = {};
-  final Map<String, String> _marketStates = {};
-  // آخرین زمان دریافت tick به تفکیک نماد — برای گیت «قیمت تازه»
-  final Map<String, DateTime> _lastTickAt = {};
-  // اندازه قرارداد (contract_size) هر نماد از جدول instruments — برای محاسبه PnL
-  final Map<String, double> _contractSizes = {};
-  DateTime? _lastFetch;
-  Timer? _timer;
-  final BiquoteStreamService _stream = BiquoteStreamService();
-  StreamSubscription<Map<String, dynamic>>? _tickSub;
-  StreamSubscription<AuthState>? _authSub;
-  RealtimeChannel? _ordersChannel;
-
-  // رنگ‌های تم ترندو
-  static const Color bgColor = Color(0xFF131722);
-  static const Color cardColor = Color(0xFF1E222D);
-  static const Color borderColor = Color(0xFF2A2E39);
-  static const Color textColor = Colors.white;
-  static const Color greyText = Color(0xFF787B86);
-  static const Color green = Color(0xFF26A69A);
-  static const Color red = Color(0xFFEF5350);
-
-  int _precisionFor(String symbol) => switch (symbol) {
-    'EURUSD' || 'GBPUSD' => 5,
-    'UKOIL' || 'USOIL' => 3,
-    _ => 2,
-  };
-
-  @override
-  void initState() {
-    super.initState();
-    final signedIn = supabase.auth.currentSession != null;
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
-      if (!mounted) return;
-      if (auth.session != null) {
-        _refresh();
-        _connectStream();
-        _loadInstruments();
-        _setupRealtimeOrders();
-      } else {
-        setState(() {
-          _summary = null;
-          _summaryError = null;
-          _myOrders = [];
-          _contractSizes.clear();
-          _livePrices.clear();
-          _marketStates.clear();
-          _lastTickAt.clear();
-        });
-      }
-    });
-    if (signedIn) {
-      _refresh().then((_) => _connectStream());
-      _loadInstruments();
-      _setupRealtimeOrders();
-    }
-    _timer = Timer.periodic(
-      const Duration(seconds: 6),
-      (_) => _refreshThrottled(),
-    );
-  }
-
-  /// بارگذاری اندازه قرارداد نمادها از جدول instruments برای محاسبه PnL
-  Future<void> _loadInstruments() async {
-    if (supabase.auth.currentUser == null) return;
-    try {
-      final res = await supabase
-          .from('instruments')
-          .select('symbol, contract_size');
-      if (!mounted) return;
-      final Map<String, double> sizes = {};
-      for (final row in res as List) {
-        final map = row as Map;
-        final sym = map['symbol'] as String?;
-        final cs = (map['contract_size'] as num?)?.toDouble();
-        if (sym != null && cs != null && cs > 0) sizes[sym] = cs;
-      }
-      setState(() => _contractSizes.addAll(sizes));
-    } catch (e) {
-      debugPrint('_loadInstruments failed: $e');
-    }
-  }
-
-  /// اشتراک realtime روی جدول orders کاربر — به‌روزرسانی بلافاصلهٔ UI
-  /// پس از هر تغییری که موتور Python در سفارش‌ها ایجاد می‌کند.
-  void _setupRealtimeOrders() {
-    final user = supabase.auth.currentUser;
-    if (user == null) return;
-    _ordersChannel?.unsubscribe();
-    _ordersChannel = supabase
-        .channel('public:orders:${user.id}')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
-          schema: 'public',
-          table: 'orders',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'user_id',
-            value: user.id,
-          ),
-          callback: (payload) {
-            if (!mounted) return;
-            _loadMyOrders();
-            _loadSummary();
-          },
-        )
-        .subscribe();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _tickSub?.cancel();
-    _authSub?.cancel();
-    _ordersChannel?.unsubscribe();
-    // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
-    // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
-    super.dispose();
-  }
-
-  void _refreshThrottled() {
-    final now = DateTime.now();
-    final last = _lastFetch;
-    if (last != null && now.difference(last).inSeconds < 5) return;
-    _lastFetch = now;
-    _refresh();
-  }
-
-  Future<void> _refresh() async {
-    if (supabase.auth.currentUser == null) return;
-    await Future.wait([_loadSummary(), _loadMyOrders()]);
-    // Live prices now come from WebSocket.
-  }
-
-  Future<void> _loadSummary({bool retried = false}) async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return;
-    try {
-      final res = await supabase.rpc('get_account_summary');
-      if (!mounted) return;
-      final Map<String, dynamic>? row;
-      if (res is List) {
-        row = res.isEmpty ? null : (res.first as Map).cast<String, dynamic>();
-      } else if (res is Map) {
-        row = res.cast<String, dynamic>();
-      } else {
-        row = null;
-      }
-      if (row != null) {
-        setState(() {
-          _summary = row;
-          _summaryError = null;
-        });
-      } else {
-        await _fallbackSummary(user.id);
-      }
-    } catch (e) {
-      debugPrint('_loadSummary failed: $e');
-      if (!retried) {
-        await Future.delayed(const Duration(milliseconds: 700));
-        await _loadSummary(retried: true);
-      } else {
-        await _fallbackSummary(user.id);
-        if (mounted) {
-          setState(
-            () => _summaryError =
-                'Summary unavailable — showing cached server data: $e',
-          );
-        }
-      }
-    }
-  }
-
-  /// Safety net: اگر get_account_summary در دسترس نباشد، مقادیر کش‌شدهٔ
-  /// موتور را از ردیف profile می‌خوانیم. هیچ محاسبهٔ client-side انجام
-  /// نمی‌شود — PnL/balance/margin مرجع موتور Python هستند.
-  Future<void> _fallbackSummary(String userId) async {
-    try {
-      final prof = await supabase
-          .from('profiles')
-          .select(
-            'balance, liquidated, equity, used_margin, free_margin, '
-            'margin_level',
-          )
-          .eq('id', userId)
-          .single();
-      if (!mounted) return;
-      setState(
-        () => _summary = {
-          'balance': prof['balance'],
-          'equity': prof['equity'],
-          'used_margin': prof['used_margin'],
-          'free_margin': prof['free_margin'],
-          'margin_level': prof['margin_level'],
-          'liquidated': prof['liquidated'] == true,
-        },
-      );
-    } catch (e) {
-      debugPrint('_fallbackSummary failed: $e');
-      if (!mounted) return;
-      setState(
-        () => _summary = {
-          'balance': null,
-          'equity': null,
-          'used_margin': null,
-          'free_margin': null,
-          'margin_level': null,
-          'floating_pnl': null,
-          'liquidated': false,
-        },
-      );
-    }
-  }
-
-  Future<void> _loadMyOrders({bool retried = false}) async {
-    final user = supabase.auth.currentUser;
-    if (user == null) return;
-    try {
-      final res = await supabase.rpc('get_orders', params: {'p_status': null});
-      if (mounted) {
-        setState(() {
-          _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
-        });
-        // Subscribe to new open symbols
-        if (_tickSub != null) {
-          final syms = _myOrders
-              .where((o) => o.status == 'open')
-              .map((o) => o.symbol)
-              .toSet()
-              .toList();
-          if (syms.isNotEmpty) _stream.subscribe(syms);
-        }
-      }
-    } catch (e) {
-      debugPrint('_loadMyOrders failed: $e');
-      if (!retried) {
-        await Future.delayed(const Duration(milliseconds: 700));
-        await _loadMyOrders(retried: true);
-      }
-    }
-  }
-
-  Future<void> _connectStream() async {
-    if (supabase.auth.currentUser == null) return;
-    try {
-      _tickSub?.cancel();
-      _tickSub = _stream.tickStream.listen((tick) {
-        final symbol = tick['symbol'] as String?;
-        if (symbol == null) return;
-        final state = tick['marketState'] as String?;
-        if (state != null) {
-          _marketStates[symbol] = state;
-        } else if (tick['stale'] == true) {
-          _marketStates[symbol] = 'closed';
-        }
-        final mid =
-            (tick['mid'] as num?)?.toDouble() ??
-            (((tick['bid'] as num?)?.toDouble() ?? 0) +
-                    ((tick['ask'] as num?)?.toDouble() ?? 0)) /
-                2;
-        if (mid > 0) {
-          _lastTickAt[symbol] = DateTime.now();
-          if (mounted) {
-            setState(() => _livePrices[symbol] = mid);
-          }
-        }
-      });
-      await _stream.connect();
-      final symbols = _myOrders
-          .where((o) => o.status == 'open')
-          .map((o) => o.symbol)
-          .toSet()
-          .toList();
-      if (symbols.isNotEmpty) await _stream.subscribe(symbols);
-    } catch (e) {
-      debugPrint('Positions stream failed: $e');
-    }
-  }
-
-  // PnL نمایشی صرفاً از سمت سرور (ردیف profile یا سفارش) می‌آید؛
-  // هیچ محاسبهٔ client-side نباید وجود داشته باشد.
-
-  static const Duration _maxTickAge = Duration(seconds: 5);
-
-  /// قیمت تنها زمانی «زنده» محسوب می‌شود که اخیراً tick دریافت شده باشد.
-  bool _isFresh(String symbol) {
-    final t = _lastTickAt[symbol];
-    return t != null && DateTime.now().difference(t) < _maxTickAge;
-  }
-
-  bool _canTrade(String symbol) =>
-      _marketStates[symbol] != 'closed' && _isFresh(symbol);
-
-  String _fmtNum(double? v) => v == null ? '0.00' : v.toStringAsFixed(2);
-
-  String _fmtDateTime(DateTime? dt) {
-    if (dt == null) return '—';
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${months[dt.month - 1]} ${dt.day} ${two(dt.hour)}:${two(dt.minute)}';
-  }
-
-  String _symbolDisplayName(String symbol) {
-    const map = {
-      'XAUUSD': 'GOLD',
-      'XAGUSD': 'SILVER',
-      'BTCUSD': 'BITCOIN',
-      'ETHUSD': 'ETHEREUM',
-      'EURUSD': 'EUR/USD',
-      'GBPUSD': 'GBP/USD',
-      'UKOIL': 'BRENT OIL',
-      'USOIL': 'WTI OIL',
-      'US30': 'DOW JONES',
-    };
-    return map[symbol] ?? symbol;
-  }
-
-  Future<void> _closeAllPositions() async {
-    if (_summary?['liquidated'] == true) {
-      showTopToast(context, 'Account is liquidated. Trading is disabled.');
-      return;
-    }
-    final openOrders = _myOrders.where((o) => o.status == 'open').toList();
-    final closedSymbols = openOrders
-        .where((o) => !_canTrade(o.symbol))
-        .map((o) => o.symbol)
-        .toSet();
-    if (closedSymbols.isNotEmpty) {
-      showTopToast(
-        context,
-        'Cannot close ${closedSymbols.join(', ')} — market(s) closed',
-        info: true,
-      );
-      return;
-    }
-    final openCount = openOrders.length;
-    if (openCount == 0) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: cardColor,
-        title: const Text(
-          'Close all positions',
-          style: TextStyle(color: textColor),
-        ),
-        content: Text(
-          'Close $openCount open position(s)? Each will be sent to the engine.',
-          style: const TextStyle(color: textColor),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: greyText)),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: red),
-            child: const Text('Close All'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    // فقط درخواست بستن دستی برای هر پوزیشن open ارسال می‌شود؛
-    // موتور Python واقعاً می‌بندد. هیچ منطق اجرایی در Flutter نیست.
-    for (final o in openOrders) {
-      try {
-        await supabase.rpc('close_order', params: {'p_order_id': o.id});
-      } catch (e) {
-        if (mounted) showTopToast(context, 'Error closing ${o.symbol}: $e');
-      }
-    }
-    await _refresh();
-    if (mounted) {
-      showTopToast(context, 'Close requests sent to engine', ok: true);
-    }
-  }
-
-  Future<void> _closeMyPosition(OrderModel order) async {
-    if (_summary?['liquidated'] == true) {
-      showTopToast(context, 'Account is liquidated. Trading is disabled.');
-      return;
-    }
-    if (!_canTrade(order.symbol)) {
-      showTopToast(context, 'Market is closed for ${order.symbol}', info: true);
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: cardColor,
-        title: Text(
-          'Close ${order.symbol}',
-          style: const TextStyle(color: textColor),
-        ),
-        content: const Text(
-          'Close at current market price (server-side).',
-          style: TextStyle(color: textColor),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: greyText)),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: red),
-            child: const Text('Close Order'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    try {
-      await supabase.rpc('close_order', params: {'p_order_id': order.id});
-      if (mounted) {
-        showTopToast(context, 'Close request sent to engine', ok: true);
-      }
-      await _refresh();
-    } catch (e) {
-      if (mounted) {
-        showTopToast(context, orderErrorMessage(e));
-      }
-    }
-  }
-
-  Future<void> _cancelMyOrder(OrderModel order) async {
-    try {
-      await supabase.rpc('cancel_order', params: {'p_id': order.id});
-      await _refresh();
-    } catch (e) {
-      if (mounted) {
-        showTopToast(context, orderErrorMessage(e));
-      }
-    }
-  }
-
-  Future<void> _editMyOrder(OrderModel order) async {
-    final precision = _precisionFor(order.symbol);
-    final tpCtrl = TextEditingController(
-      text: order.takeProfit != null
-          ? order.takeProfit!.toStringAsFixed(precision)
-          : '0.00',
-    );
-    final slCtrl = TextEditingController(
-      text: order.stopLoss != null
-          ? order.stopLoss!.toStringAsFixed(precision)
-          : '0.00',
-    );
-
-    // رنگ‌های تم ترندو
-    const bgColor = Color(0xFF131722);
-    const panelColor = Color(0xFF1E222D);
-    const textColor = Colors.white;
-    const greyText = Color(0xFF787B86);
-    const borderColor = Color(0xFF2A2E39);
-    const green = Color(0xFF26A69A);
-    const red = Color(0xFFEF5350);
-
-    // استپر عددی: هر بار کلیک، 1 واحد به مقدار فعلی اضافه/کم می‌کند
-    Widget numRow(TextEditingController ctrl) {
-      const double step = 1.0; // گام یک واحد کامل
-      return Container(
-        decoration: BoxDecoration(
-          color: panelColor,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: borderColor),
-        ),
-        child: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.remove, size: 18, color: textColor),
-              onPressed: () {
-                var v = double.tryParse(ctrl.text) ?? 0;
-                v -= step;
-                if (v < 0) v = 0;
-                ctrl.text = v.toStringAsFixed(precision);
-              },
-            ),
-            Expanded(
-              child: TextField(
-                controller: ctrl,
-                textAlign: TextAlign.center,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                style: const TextStyle(
-                  color: textColor,
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.add, size: 18, color: textColor),
-              onPressed: () {
-                var v = double.tryParse(ctrl.text) ?? 0;
-                v += step;
-                ctrl.text = v.toStringAsFixed(precision);
-              },
-            ),
-          ],
-        ),
-      );
-    }
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        child: Container(
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: borderColor),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // هدر رنگی
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: order.side == 'buy' ? green : red,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(11),
-                  ),
-                ),
-                child: Text(
-                  '${_symbolDisplayName(order.symbol)} ${order.side.toUpperCase()}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              // بدنه
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _infoRow(
-                      'Size',
-                      formatSizeFor(order.symbol, order.size),
-                      textColor,
-                    ),
-                    _infoRow('ID', order.id.substring(0, 8), textColor),
-                    _infoRow(
-                      'Opened at',
-                      order.entryPrice?.toStringAsFixed(precision) ?? '—',
-                      textColor,
-                    ),
-                    _infoRow(
-                      'On date',
-                      _fmtDateTime(order.createdAt),
-                      textColor,
-                    ),
-                    const SizedBox(height: 8),
-                    const Divider(height: 1, color: borderColor),
-                    const SizedBox(height: 8),
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 6, top: 4),
-                      child: Text(
-                        'Take profit',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: greyText,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    numRow(tpCtrl),
-                    const SizedBox(height: 12),
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 6, top: 4),
-                      child: Text(
-                        'Stop loss',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: greyText,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    numRow(slCtrl),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      height: 48,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: order.side == 'buy' ? green : red,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text(
-                          'Submit',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (saved != true || !mounted) return;
-    final tp = tpCtrl.text.isEmpty ? null : double.tryParse(tpCtrl.text);
-    final sl = slCtrl.text.isEmpty ? null : double.tryParse(slCtrl.text);
-
-    try {
-      await supabase.rpc(
-        'edit_order',
-        params: {
-          'p_order_id': order.id,
-          'p_take_profit': tp,
-          'p_stop_loss': sl,
-        },
-      );
-      await _refresh();
-    } catch (e) {
-      if (mounted) {
-        showTopToast(context, orderErrorMessage(e));
-      }
-    }
-  }
-
-  // ویجت کمکی برای نمایش ردیف‌های اطلاعات ثابت
-  Widget _infoRow(String label, String value, Color textColor) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Text(
-            label,
-            style: const TextStyle(fontSize: 13, color: Color(0xFF787B86)),
-          ),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: textColor,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _positionCard(OrderModel o) {
-    final precision = _precisionFor(o.symbol);
-    final isOpen = o.status == 'open';
-    final isPending = o.status == 'pending';
-    // برای سفارش‌های pending که entry_price/A 0 است، pending_price نمایش داده
-    // می‌شود؛ در غیر این صورت entry_price (مقدار واقعی ذخیره‌شده).
-    final displayPrice = isPending
-        ? (o.pendingPrice?.toStringAsFixed(precision) ?? '—')
-        : (o.entryPrice?.toStringAsFixed(precision) ?? '—');
-    // PnL هر کارت فقط از داده همان سفارش خوانده می‌شود؛ floating_pnl حساب
-    // تجمیعی است و نباید به هر موقعیت نسبت داده شود.
-    final last = _livePrices[o.symbol];
-    // PnL لحظه‌ای نمایشی — فقط برای پوزیشن‌های باز که قیمت زنده و
-    // contract_size معلوم دارند؛ مرجع قطعی همچنان سمت موتور/Supabase است.
-    // اگر در دسترس نبود، همان pnl ذخیره‌شدهٔ سفارش نمایش داده می‌شود
-    // (برای open معمولاً null → «—»).
-    final contractSize = _contractSizes[o.symbol];
-    final livePnl =
-        (isOpen && o.entryPrice != null && last != null && contractSize != null)
-        ? livePnlEstimate(
-            entryPrice: o.entryPrice!,
-            currentPrice: last,
-            size: o.size,
-            contractSize: contractSize,
-            isBuy: o.side == 'buy',
-          )
-        : null;
-    final pnlDisplay = livePnl ?? o.pnl;
-    final pnlDisplayUp = pnlDisplay != null && pnlDisplay >= 0;
-    final pnlDisplayColor = pnlDisplayUp ? green : red;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: borderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: o.side == 'buy'
-                      ? green.withValues(alpha: 0.15)
-                      : red.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  o.side.toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: o.side == 'buy' ? green : red,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${_symbolDisplayName(o.symbol)} ${formatSizeFor(o.symbol, o.size)}',
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: textColor,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                pnlDisplay == null
-                    ? '—'
-                    : '${pnlDisplayUp ? '+' : ''}\$${pnlDisplay.abs().toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: pnlDisplayColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(
-                displayPrice,
-                style: const TextStyle(fontSize: 12, color: textColor),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 4),
-                child: Icon(Icons.arrow_forward, size: 12, color: greyText),
-              ),
-              if (isOpen)
-                Text(
-                  last == null ? '—' : last.toStringAsFixed(precision),
-                  style: const TextStyle(fontSize: 12, color: textColor),
-                )
-              else
-                Text(
-                  o.exitPrice?.toStringAsFixed(precision) ?? '—',
-                  style: const TextStyle(fontSize: 12, color: textColor),
-                ),
-              const Spacer(),
-              if (o.stopLoss != null)
-                Text(
-                  'S/L ${o.stopLoss!.toStringAsFixed(precision)}',
-                  style: const TextStyle(fontSize: 11, color: greyText),
-                ),
-              if (o.takeProfit != null) ...[
-                const SizedBox(width: 8),
-                Text(
-                  'T/P ${o.takeProfit!.toStringAsFixed(precision)}',
-                  style: const TextStyle(fontSize: 11, color: greyText),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Commission: \$${o.commission.toStringAsFixed(2)} • Margin: '
-            '\$${o.margin.toStringAsFixed(2)}',
-            style: const TextStyle(fontSize: 11, color: greyText),
-          ),
-          const SizedBox(height: 10),
-          const Divider(height: 1, color: borderColor),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(
-                _fmtDateTime(o.createdAt),
-                style: const TextStyle(fontSize: 11, color: greyText),
-              ),
-              const Spacer(),
-              if (isOpen) ...[
-                if (_canTrade(o.symbol))
-                  _actionBtn('CLOSE', red, () => _closeMyPosition(o))
-                else
-                  _actionBtn('MARKET CLOSED', greyText, () {}),
-                const SizedBox(width: 8),
-                _actionBtn('EDIT', greyText, () => _editMyOrder(o)),
-              ] else ...[
-                _actionBtn('CANCEL', red, () => _cancelMyOrder(o)),
-                const SizedBox(width: 8),
-                _actionBtn('EDIT', greyText, () => _editMyOrder(o)),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _actionBtn(String label, Color color, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          border: Border.all(color: color.withValues(alpha: 0.5)),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-            color: color,
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = _summary;
-    final balance = (s?['balance'] as num?)?.toDouble();
-    final equity = (s?['equity'] as num?)?.toDouble();
-    final used = (s?['used_margin'] as num?)?.toDouble();
-    final free = (s?['free_margin'] as num?)?.toDouble();
-    final level = (s?['margin_level'] as num?)?.toDouble();
-    final openOrders = _myOrders.where((o) => o.status == 'open').toList();
-    final pendingOrders = _myOrders
-        .where((o) => o.status == 'pending')
-        .toList();
-
-    Widget statRow(
-      String label,
-      String value, {
-      bool bold = false,
-      Color? valueColor,
-    }) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        children: [
-          Text(label, style: const TextStyle(fontSize: 12.5, color: greyText)),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
-              color: valueColor ?? textColor,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
-    );
-
-    return Scaffold(
-      backgroundColor: bgColor,
-      appBar: AppBar(
-        backgroundColor: bgColor,
-        elevation: 0,
-        title: const Text(
-          'Account',
-          style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: textColor),
-            onPressed: _refresh,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: _refresh,
-          color: green,
-          backgroundColor: cardColor,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              // کارت خلاصه حساب
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: borderColor),
-                ),
-                child: Column(
-                  children: [
-                    statRow('Balance', '\$${_fmtNum(balance)}'),
-                    statRow(
-                      'Equity',
-                      '\$${_fmtNum(equity)}',
-                      bold: true,
-                      valueColor: green,
-                    ),
-                    statRow('Margin', '\$${_fmtNum(used)}'),
-                    statRow('Free margin', '\$${_fmtNum(free)}'),
-                    statRow(
-                      'Margin level',
-                      level == null ? '—' : '${level.toStringAsFixed(2)}',
-                    ),
-                    if (_summaryError != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          _summaryError!,
-                          style: const TextStyle(color: red, fontSize: 11),
-                        ),
-                      ),
-                    if (s?['liquidated'] == true)
-                      Container(
-                        margin: const EdgeInsets.only(top: 10),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: red.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: red.withValues(alpha: 0.6)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.warning_amber_rounded,
-                              color: red,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            const Expanded(
-                              child: Text(
-                                'Account liquidated: all positions were closed '
-                                'and balance is \$0. Trading is disabled.',
-                                style: TextStyle(
-                                  color: red,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-
-              // هدر سفارشات
-              Row(
-                children: [
-                  const Text(
-                    'Positions',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: textColor,
-                    ),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: openOrders.isEmpty ? null : _closeAllPositions,
-                    icon: const Icon(Icons.close, size: 16, color: red),
-                    label: const Text(
-                      'Close all',
-                      style: TextStyle(fontSize: 12, color: red),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              if (_myOrders.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  child: Center(
-                    child: Text(
-                      'No open positions',
-                      style: TextStyle(fontSize: 13, color: greyText),
-                    ),
-                  ),
-                )
-              else ...[
-                for (final o in openOrders) _positionCard(o),
-                for (final o in pendingOrders) _positionCard(o),
-              ],
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2333,8 +509,215 @@ class _AuthPageState extends State<AuthPage> {
 }
 
 // ============================================================
+// ۱۱. ProScreen
+// ============================================================
+class ProScreen extends StatefulWidget {
+  const ProScreen({super.key});
+  @override
+  State<ProScreen> createState() => ProScreenState();
+}
+
+class ProScreenState extends State<ProScreen> {
+  static const _intervals = [
+    '1m',
+    '5m',
+    '15m',
+    '30m',
+    '1h',
+    '4h',
+    '1D',
+    '1W',
+    '1M',
+  ];
+  late final ProChartController pro = ProChartController(
+    symbol: selection.asset.symbol,
+    interval: '1h',
+    showVolume: false,
+  );
+  final BiquoteStreamService _stream = BiquoteStreamService();
+  StreamSubscription<Map<String, dynamic>>? _tickSub;
+  String? _subscribedSymbol;
+  String _interval = '1h';
+  bool _loading = true;
+  bool _isDarkTheme = true;
+  int _loadId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _applyPriceFormat();
+    _applyProTheme();
+    selection.addListener(_onAssetChanged);
+    _connectStream();
+    _load(_interval);
+  }
+
+  void _applyPriceFormat() {
+    final s = pro.mainSeries;
+    if (s is CandlestickSeriesApi) {
+      s.applyOptions(
+        s.options.copyWith(priceFormat: priceFormatFor(selection.asset.symbol)),
+      );
+    }
+  }
+
+  void _onAssetChanged() {
+    final newSymbol = selection.asset.symbol;
+    final oldSymbol = _subscribedSymbol;
+    if (oldSymbol != null && oldSymbol != newSymbol) {
+      _stream.unsubscribe([oldSymbol]);
+    }
+    _subscribedSymbol = newSymbol;
+    _stream.subscribe([newSymbol]);
+    pro.symbol = newSymbol;
+    pro.drawings.select(null);
+    pro.drawings.layer.drawings = [];
+    pro.trading.clear();
+    _applyPriceFormat();
+    _load(_interval);
+  }
+
+  Future<void> _load(String interval) async {
+    final myId = ++_loadId;
+    _interval = interval;
+    setState(() => _loading = true);
+    final data = await BiquoteService.fetchCandles(
+      symbol: selection.asset.symbol,
+      interval: interval,
+      limit: 500,
+    );
+    if (!mounted || myId != _loadId) return;
+    pro.setData(data.bars, volumes: data.hasVolume ? data.volumes : null);
+    final n = data.bars.length;
+    if (n > 0) {
+      pro.chart.timeScale().setVisibleLogicalRange(
+        LogicalRange(math.max(0, n - 120).toDouble(), n + 5.0),
+      );
+      _decorate(data);
+    }
+    setState(() => _loading = false);
+  }
+
+  void _decorate(MarketData data) {
+    // هیچ اندیکاتور یا drawing پیش‌فرضی اضافه نمی‌شود.
+    // چارت خالی از اندیکاتور و drawing شروع می‌شود.
+  }
+
+  Future<void> _connectStream() async {
+    try {
+      _tickSub?.cancel();
+      _tickSub = _stream.tickStream.listen(_onStreamTick);
+      await _stream.connect();
+      final sym = selection.asset.symbol;
+      _subscribedSymbol = sym;
+      await _stream.subscribe([sym]);
+    } catch (e) {
+      debugPrint('Pro stream failed: $e');
+    }
+  }
+
+  void _onStreamTick(Map<String, dynamic> tick) {
+    final symbol = tick['symbol'] as String?;
+    if (symbol == null || symbol != selection.asset.symbol) return;
+    final mid = (tick['mid'] as num?)?.toDouble();
+    if (mid == null || mid <= 0) return;
+    if (_loading || pro.bars.isEmpty) return;
+    final bar = mergeTick(pro.bars.last, mid, _interval);
+    if (bar != null) pro.update(bar);
+  }
+
+  void _snack(String text) => showTopToast(context, text);
+
+  /// تغییر تم ProScreen بین Dark و Light
+  void _toggleTheme() {
+    setState(() {
+      _isDarkTheme = !_isDarkTheme;
+    });
+    _applyProTheme();
+  }
+
+  /// اعمال تم روی چارت ProScreen
+  void _applyProTheme() {
+    final dark = _isDarkTheme;
+    final bg = dark ? const Color(0xFF131722) : Colors.white;
+    final text = dark ? const Color(0xFFD1D4DC) : const Color(0xFF191919);
+    final grid = dark ? const Color(0xFF2A2E39) : const Color(0xFFEFF2F5);
+    final border = dark ? const Color(0xFF2A2E39) : const Color(0xFFD6DCDE);
+
+    final chart = pro.chart;
+    final o = chart.options;
+    chart.applyOptions(
+      o.copyWith(
+        layout: o.layout.copyWith(backgroundColor: bg, textColor: text),
+        grid: GridOptions(
+          vertLines: GridLineOptions(color: grid),
+          horzLines: GridLineOptions(color: grid),
+        ),
+        rightPriceScale: o.rightPriceScale.copyWith(borderColor: border),
+        timeScale: o.timeScale.copyWith(borderColor: border),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    selection.removeListener(_onAssetChanged);
+    _tickSub?.cancel();
+    // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
+    // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      SwmProChart(
+        controller: pro,
+        intervals: _intervals,
+        showDrawingToolbar: true,
+        onIntervalChanged: _load,
+        onSymbolTap: () => _snack('Pick the asset in the Watchlist tab'),
+        actions: [
+          IconButton(
+            tooltip: _isDarkTheme ? 'Light theme' : 'Dark theme',
+            icon: Icon(_isDarkTheme ? Icons.light_mode : Icons.dark_mode),
+            onPressed: _toggleTheme,
+          ),
+        ],
+      ),
+      if (_loading) const Center(child: CircularProgressIndicator()),
+    ],
+  );
+}
+
+// ============================================================
 // ۸. ProfilePage (نمایش و ویرایش پروفایل)
 // ============================================================
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.icon, required this.title});
+
+  final IconData icon;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: Colors.red.shade700),
+        const SizedBox(width: 8),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.4,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
   @override
@@ -2457,6 +840,364 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final user = supabase.auth.currentUser;
+
+    // ---- Responsive layout helpers (narrow vs wide) ----
+    List<Widget> messageBanners() => [
+      if (_error != null) ...[
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.red.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.red.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline, color: Colors.red.shade300),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Colors.red.shade200),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() => _error = null),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+      if (_successMessage != null) ...[
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.green.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.green.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.check_circle, color: Colors.green.shade300),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _successMessage!,
+                  style: TextStyle(color: Colors.green.shade200),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+    ];
+
+    List<Widget> accountCards() => [
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.person_outline, color: Colors.red.shade700),
+                  const SizedBox(width: 8),
+                  Text('Full Name', style: theme.textTheme.titleMedium),
+                  const Spacer(),
+                  if (!_editing)
+                    IconButton(
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        color: Colors.red.shade700,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _editing = true;
+                          _error = null;
+                          _successMessage = null;
+                        });
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (_editing) ...[
+                TextField(
+                  controller: _nameController,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: 'Enter your full name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: _saving
+                          ? null
+                          : () {
+                              setState(() {
+                                _editing = false;
+                                _error = null;
+                                _nameController.text =
+                                    (_profile?['full_name'] as String?) ?? '';
+                              });
+                            },
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _saving ? null : _saveName,
+                      child: _saving
+                          ? const SizedBox(
+                              height: 16,
+                              width: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('Save'),
+                    ),
+                  ],
+                ),
+              ] else
+                Text(
+                  (_profile?['full_name'] as String?)?.isNotEmpty == true
+                      ? _profile!['full_name'] as String
+                      : 'Not set',
+                  style: theme.textTheme.bodyLarge,
+                ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: ListTile(
+          leading: Icon(Icons.mail_outline, color: Colors.red.shade700),
+          title: Text(
+            user?.email ?? '',
+            style: theme.textTheme.bodyMedium,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: ListTile(
+          leading: Icon(
+            Icons.account_balance_wallet,
+            color: Colors.red.shade700,
+          ),
+          title: const Text('Balance'),
+          trailing: Text(
+            _formatBalance(_profile?['balance']),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: Colors.red.shade400,
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: ListTile(
+          leading: Icon(Icons.badge_outlined, color: Colors.red.shade700),
+          title: const Text('Role'),
+          trailing: Chip(
+            label: Text(
+              ((_profile?['role'] as String?) ?? 'user').toUpperCase(),
+            ),
+            backgroundColor: _roleColor(_profile?['role']),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: ListTile(
+          leading: Icon(
+            Icons.calendar_today_outlined,
+            color: Colors.red.shade700,
+          ),
+          title: const Text('Member Since'),
+          trailing: Text(
+            _formatDate(_profile?['created_at']),
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+      ),
+    ];
+
+    List<Widget> financeSection() => [
+      const _SectionHeader(icon: Icons.savings, title: 'Finance'),
+      const SizedBox(height: 10),
+      ProfileModuleCard(
+        icon: Icons.south_west_rounded,
+        title: 'Deposit',
+        subtitle: 'Top up your balance with crypto',
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const DepositScreen())),
+      ),
+      ProfileModuleCard(
+        icon: Icons.north_east_rounded,
+        title: 'Withdraw',
+        subtitle: 'Send funds to an external wallet',
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const WithdrawScreen())),
+      ),
+      ProfileModuleCard(
+        icon: Icons.receipt_long_outlined,
+        title: 'Transaction History',
+        subtitle: 'Track deposits and withdrawals',
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const TransactionsScreen())),
+      ),
+    ];
+
+    List<Widget> supportSection() => [
+      const _SectionHeader(icon: Icons.support_agent, title: 'Support'),
+      const SizedBox(height: 10),
+      ProfileModuleCard(
+        icon: Icons.chat_bubble_outline,
+        title: 'Support Tickets',
+        subtitle: 'Contact support and track your requests',
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const TicketsScreen())),
+      ),
+    ];
+
+    Widget adminCard() => Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.admin_panel_settings,
+                  size: 18,
+                  color: Colors.red.shade700,
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  'Admin — Demo Balance',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _adminEmailCtrl,
+              decoration: const InputDecoration(
+                labelText: 'User email',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _adminAmountCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    inputFormatters: const [
+                      NumericTextFormatter(allowDecimal: true),
+                    ],
+                    decoration: const InputDecoration(
+                      labelText: 'New balance (USD)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _adminBusy ? null : _applyAdminBalance,
+                  icon: const Icon(Icons.payments_outlined, size: 18),
+                  label: const Text('Apply'),
+                ),
+              ],
+            ),
+            if (_adminMessage != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _adminMessage!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _adminError ? Colors.red : Colors.green,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Users', style: TextStyle(fontSize: 13)),
+              children: [
+                for (final u in _users) ...[
+                  ListTile(
+                    dense: true,
+                    title: Text(
+                      '${u['full_name'] ?? '(no name)'}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      (u['id'] as String).substring(0, 8),
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '\$${_formatBalance(u['balance'])}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          onPressed: () => _setUserBalance(u),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+
+    Widget signOutButton() => SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: _signOut,
+        icon: const Icon(Icons.logout),
+        label: const Text('Sign Out'),
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          foregroundColor: Colors.red.shade400,
+          side: BorderSide(color: Colors.red.shade400),
+        ),
+      ),
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Profile'),
@@ -2472,359 +1213,113 @@ class _ProfilePageState extends State<ProfilePage> {
         onRefresh: _loadProfile,
         child: _loading
             ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  if (_error != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.red.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: Colors.red.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.error_outline, color: Colors.red.shade300),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _error!,
-                              style: TextStyle(color: Colors.red.shade200),
-                            ),
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 720;
+                  final desktop = constraints.maxWidth >= 1200;
+                  return ListView(
+                    padding: const EdgeInsets.all(24),
+                    children: [
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 450),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.08, 0),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () => setState(() => _error = null),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                  if (_successMessage != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: Colors.green.withValues(alpha: 0.5),
                         ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle,
-                            color: Colors.green.shade300,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _successMessage!,
-                              style: TextStyle(color: Colors.green.shade200),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-                  Center(
-                    child: CircleAvatar(
-                      radius: 48,
-                      backgroundColor: Colors.red.shade700,
-                      child: Text(
-                        _initials(_profile?['full_name']),
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Center(
-                    child: Text(
-                      user?.email ?? '',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: kGreyText,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.person_outline,
-                                color: Colors.red.shade700,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Full Name',
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              const Spacer(),
-                              if (!_editing)
-                                IconButton(
-                                  icon: Icon(
-                                    Icons.edit_outlined,
-                                    color: Colors.red.shade700,
-                                  ),
-                                  onPressed: () {
-                                    setState(() {
-                                      _editing = true;
-                                      _error = null;
-                                      _successMessage = null;
-                                    });
-                                  },
+                        child: wide
+                            ? KeyedSubtree(
+                                key: ValueKey(
+                                  desktop
+                                      ? 'profile-desktop'
+                                      : 'profile-tablet',
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          if (_editing) ...[
-                            TextField(
-                              controller: _nameController,
-                              autofocus: true,
-                              decoration: const InputDecoration(
-                                hintText: 'Enter your full name',
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                TextButton(
-                                  onPressed: _saving
-                                      ? null
-                                      : () {
-                                          setState(() {
-                                            _editing = false;
-                                            _error = null;
-                                            _nameController.text =
-                                                (_profile?['full_name']
-                                                    as String?) ??
-                                                '';
-                                          });
-                                        },
-                                  child: const Text('Cancel'),
-                                ),
-                                const SizedBox(width: 8),
-                                FilledButton(
-                                  onPressed: _saving ? null : _saveName,
-                                  child: _saving
-                                      ? const SizedBox(
-                                          height: 16,
-                                          width: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      : const Text('Save'),
-                                ),
-                              ],
-                            ),
-                          ] else
-                            Text(
-                              (_profile?['full_name'] as String?)?.isNotEmpty ==
-                                      true
-                                  ? _profile!['full_name'] as String
-                                  : 'Not set',
-                              style: theme.textTheme.bodyLarge,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Card(
-                    child: ListTile(
-                      leading: Icon(
-                        Icons.account_balance_wallet,
-                        color: Colors.red.shade700,
-                      ),
-                      title: const Text('Balance'),
-                      trailing: Text(
-                        _formatBalance(_profile?['balance']),
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.red.shade400,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Card(
-                    child: ListTile(
-                      leading: Icon(
-                        Icons.badge_outlined,
-                        color: Colors.red.shade700,
-                      ),
-                      title: const Text('Role'),
-                      trailing: Chip(
-                        label: Text(
-                          ((_profile?['role'] as String?) ?? 'user')
-                              .toUpperCase(),
-                        ),
-                        backgroundColor: _roleColor(_profile?['role']),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Card(
-                    child: ListTile(
-                      leading: Icon(
-                        Icons.calendar_today_outlined,
-                        color: Colors.red.shade700,
-                      ),
-                      title: const Text('Member Since'),
-                      trailing: Text(
-                        _formatDate(_profile?['created_at']),
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                  ),
-                  if ((_profile?['role'] as String?) == 'admin') ...[
-                    const SizedBox(height: 12),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.admin_panel_settings,
-                                  size: 18,
-                                  color: Colors.red.shade700,
-                                ),
-                                const SizedBox(width: 6),
-                                const Text(
-                                  'Admin — Demo Balance',
-                                  style: TextStyle(fontWeight: FontWeight.bold),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: _adminEmailCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'User email',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _adminAmountCtrl,
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                          decimal: true,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ...messageBanners(),
+                                    if (desktop) ...[
+                                      IntrinsicHeight(
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [...financeSection()],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 20),
+                                            Expanded(
+                                              child: Column(
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment.center,
+                                                children: const [
+                                                  ProfileSlider(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                    decoration: const InputDecoration(
-                                      labelText: 'New balance (USD)',
-                                      border: OutlineInputBorder(),
-                                      isDense: true,
-                                    ),
-                                  ),
+                                      ),
+                                    ] else ...[
+                                      const ProfileSlider(),
+                                    ],
+                                    const SizedBox(height: 24),
+                                    if (!desktop) ...[
+                                      ...financeSection(),
+                                      const SizedBox(height: 24),
+                                    ],
+                                    ...accountCards(),
+                                    const SizedBox(height: 24),
+                                    ...supportSection(),
+                                    if ((_profile?['role'] as String?) ==
+                                        'admin') ...[
+                                      const SizedBox(height: 12),
+                                      adminCard(),
+                                    ],
+                                    const SizedBox(height: 32),
+                                    signOutButton(),
+                                  ],
                                 ),
-                                const SizedBox(width: 8),
-                                FilledButton.icon(
-                                  onPressed: _adminBusy
-                                      ? null
-                                      : _applyAdminBalance,
-                                  icon: const Icon(
-                                    Icons.payments_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Apply'),
-                                ),
-                              ],
-                            ),
-                            if (_adminMessage != null) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                _adminMessage!,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: _adminError
-                                      ? Colors.red
-                                      : Colors.green,
+                              )
+                            : KeyedSubtree(
+                                key: const ValueKey('profile-narrow'),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const ProfileSlider(),
+                                    const SizedBox(height: 8),
+                                    ...messageBanners(),
+                                    const SizedBox(height: 8),
+                                    ...accountCards(),
+                                    const SizedBox(height: 24),
+                                    ...financeSection(),
+                                    const SizedBox(height: 24),
+                                    ...supportSection(),
+                                    if ((_profile?['role'] as String?) ==
+                                        'admin') ...[
+                                      const SizedBox(height: 12),
+                                      adminCard(),
+                                    ],
+                                    const SizedBox(height: 32),
+                                    signOutButton(),
+                                  ],
                                 ),
                               ),
-                            ],
-                            const SizedBox(height: 8),
-                            ExpansionTile(
-                              tilePadding: EdgeInsets.zero,
-                              title: const Text(
-                                'Users',
-                                style: TextStyle(fontSize: 13),
-                              ),
-                              children: [
-                                for (final u in _users) ...[
-                                  ListTile(
-                                    dense: true,
-                                    title: Text(
-                                      '${u['full_name'] ?? '(no name)'}',
-                                      style: const TextStyle(fontSize: 13),
-                                    ),
-                                    subtitle: Text(
-                                      (u['id'] as String).substring(0, 8),
-                                      style: const TextStyle(fontSize: 11),
-                                    ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          '\$${_formatBalance(u['balance'])}',
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.edit_outlined,
-                                            size: 18,
-                                          ),
-                                          onPressed: () => _setUserBalance(u),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
-                        ),
                       ),
-                    ),
-                  ],
-                  const SizedBox(height: 32),
-                  OutlinedButton.icon(
-                    onPressed: _signOut,
-                    icon: const Icon(Icons.logout),
-                    label: const Text('Sign Out'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      foregroundColor: Colors.red.shade400,
-                      side: BorderSide(color: Colors.red.shade400),
-                    ),
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
       ),
     );
@@ -2889,6 +1384,7 @@ class _ProfilePageState extends State<ProfilePage> {
         content: TextField(
           controller: ctrl,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: const [NumericTextFormatter(allowDecimal: true)],
           decoration: const InputDecoration(labelText: 'New balance (USD)'),
         ),
         actions: [
@@ -2922,13 +1418,6 @@ class _ProfilePageState extends State<ProfilePage> {
         showTopToast(context, 'Error: $e');
       }
     }
-  }
-
-  String _initials(dynamic fullName) {
-    if (fullName == null || (fullName as String).trim().isEmpty) return '?';
-    final parts = fullName.trim().split(RegExp(r'\s+'));
-    if (parts.length == 1) return parts.first[0].toUpperCase();
-    return (parts.first[0] + parts.last[0]).toUpperCase();
   }
 
   String _formatBalance(dynamic balance) {
@@ -4001,15 +2490,15 @@ class _TradingScreenState extends State<TradingScreen> {
                   ),
                 ],
               ),
-              PopupMenuButton<MainType>(
-                tooltip: 'Series type',
-                icon: Icon(Icons.candlestick_chart, size: 20, color: textColor),
-                initialValue: _type,
-                onSelected: _switchType,
-                itemBuilder: (_) => [
-                  for (final t in MainType.values)
-                    PopupMenuItem(value: t, child: Text(t.name)),
-                ],
+              IconButton(
+                tooltip: 'New Order',
+                icon: Icon(
+                  _showOrderPanel ? Icons.close : Icons.add_circle_outline,
+                  size: 20,
+                  color: textColor,
+                ),
+                onPressed: () =>
+                    setState(() => _showOrderPanel = !_showOrderPanel),
               ),
               PopupMenuButton<PriceScaleMode>(
                 tooltip: 'Price scale mode',
@@ -4043,15 +2532,15 @@ class _TradingScreenState extends State<TradingScreen> {
                   _applyTheme(!dark);
                 },
               ),
-              IconButton(
-                tooltip: 'New Order',
-                icon: Icon(
-                  _showOrderPanel ? Icons.close : Icons.add_circle_outline,
-                  size: 20,
-                  color: textColor,
-                ),
-                onPressed: () =>
-                    setState(() => _showOrderPanel = !_showOrderPanel),
+              PopupMenuButton<MainType>(
+                tooltip: 'Series type',
+                icon: Icon(Icons.candlestick_chart, size: 20, color: textColor),
+                initialValue: _type,
+                onSelected: _switchType,
+                itemBuilder: (_) => [
+                  for (final t in MainType.values)
+                    PopupMenuItem(value: t, child: Text(t.name)),
+                ],
               ),
             ],
           ),
@@ -4079,7 +2568,7 @@ class _TradingScreenState extends State<TradingScreen> {
         border: Border(top: BorderSide(color: divider)),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+        padding: const EdgeInsets.fromLTRB(14, 5, 14, 7),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4130,7 +2619,7 @@ class _TradingScreenState extends State<TradingScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
@@ -4138,7 +2627,7 @@ class _TradingScreenState extends State<TradingScreen> {
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF26A69A),
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      padding: const EdgeInsets.symmetric(vertical: 20.5),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
                       ),
@@ -4183,6 +2672,9 @@ class _TradingScreenState extends State<TradingScreen> {
                             keyboardType: const TextInputType.numberWithOptions(
                               decimal: true,
                             ),
+                            inputFormatters: const [
+                              NumericTextFormatter(allowDecimal: true),
+                            ],
                             decoration: const InputDecoration(
                               labelText: 'Lots',
                               isDense: true,
@@ -4216,7 +2708,7 @@ class _TradingScreenState extends State<TradingScreen> {
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFFEF5350),
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      padding: const EdgeInsets.symmetric(vertical: 20.5),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
                       ),
@@ -4381,6 +2873,9 @@ class _TradingScreenState extends State<TradingScreen> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
+                inputFormatters: const [
+                  NumericTextFormatter(allowDecimal: true),
+                ],
                 style: const TextStyle(
                   color: textColor,
                   fontSize: 14,
@@ -4667,213 +3162,6 @@ List<double?> sma(List<double> closes, int period) {
 }
 
 // ============================================================
-// ۱۱. ProScreen
-// ============================================================
-class ProScreen extends StatefulWidget {
-  const ProScreen({super.key});
-  @override
-  State<ProScreen> createState() => ProScreenState();
-}
-
-class ProScreenState extends State<ProScreen> {
-  static const _intervals = [
-    '1m',
-    '5m',
-    '15m',
-    '30m',
-    '1h',
-    '4h',
-    '1D',
-    '1W',
-    '1M',
-  ];
-  late final ProChartController pro = ProChartController(
-    symbol: selection.asset.symbol,
-    interval: '1h',
-    showVolume: false,
-  );
-  final BiquoteStreamService _stream = BiquoteStreamService();
-  StreamSubscription<Map<String, dynamic>>? _tickSub;
-  String? _subscribedSymbol;
-  String _interval = '1h';
-  String? _saved;
-  bool _loading = true;
-  bool _isDarkTheme = true;
-  int _loadId = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _applyPriceFormat();
-    _applyProTheme();
-    selection.addListener(_onAssetChanged);
-    _connectStream();
-    _load(_interval);
-  }
-
-  void _applyPriceFormat() {
-    final s = pro.mainSeries;
-    if (s is CandlestickSeriesApi) {
-      s.applyOptions(
-        s.options.copyWith(priceFormat: priceFormatFor(selection.asset.symbol)),
-      );
-    }
-  }
-
-  void _onAssetChanged() {
-    final newSymbol = selection.asset.symbol;
-    final oldSymbol = _subscribedSymbol;
-    if (oldSymbol != null && oldSymbol != newSymbol) {
-      _stream.unsubscribe([oldSymbol]);
-    }
-    _subscribedSymbol = newSymbol;
-    _stream.subscribe([newSymbol]);
-    pro.symbol = newSymbol;
-    pro.drawings.select(null);
-    pro.drawings.layer.drawings = [];
-    pro.trading.clear();
-    _applyPriceFormat();
-    _load(_interval);
-  }
-
-  Future<void> _load(String interval) async {
-    final myId = ++_loadId;
-    _interval = interval;
-    setState(() => _loading = true);
-    final data = await BiquoteService.fetchCandles(
-      symbol: selection.asset.symbol,
-      interval: interval,
-      limit: 500,
-    );
-    if (!mounted || myId != _loadId) return;
-    pro.setData(data.bars, volumes: data.hasVolume ? data.volumes : null);
-    final n = data.bars.length;
-    if (n > 0) {
-      pro.chart.timeScale().setVisibleLogicalRange(
-        LogicalRange(math.max(0, n - 120).toDouble(), n + 5.0),
-      );
-      _decorate(data);
-    }
-    setState(() => _loading = false);
-  }
-
-  void _decorate(MarketData data) {
-    // هیچ اندیکاتور یا drawing پیش‌فرضی اضافه نمی‌شود.
-    // چارت خالی از اندیکاتور و drawing شروع می‌شود.
-  }
-
-  Future<void> _connectStream() async {
-    try {
-      _tickSub?.cancel();
-      _tickSub = _stream.tickStream.listen(_onStreamTick);
-      await _stream.connect();
-      final sym = selection.asset.symbol;
-      _subscribedSymbol = sym;
-      await _stream.subscribe([sym]);
-    } catch (e) {
-      debugPrint('Pro stream failed: $e');
-    }
-  }
-
-  void _onStreamTick(Map<String, dynamic> tick) {
-    final symbol = tick['symbol'] as String?;
-    if (symbol == null || symbol != selection.asset.symbol) return;
-    final mid = (tick['mid'] as num?)?.toDouble();
-    if (mid == null || mid <= 0) return;
-    if (_loading || pro.bars.isEmpty) return;
-    final bar = mergeTick(pro.bars.last, mid, _interval);
-    if (bar != null) pro.update(bar);
-  }
-
-  void _save() {
-    _saved = jsonEncode(pro.saveState());
-    _snack(
-      'Saved ${_saved!.length} bytes: ${pro.indicators.length} indicators, ${pro.drawings.drawings.length} drawings',
-    );
-  }
-
-  void _restore() {
-    final saved = _saved;
-    if (saved == null) return _snack('Nothing saved yet');
-    pro.restoreState(jsonDecode(saved) as Map<String, Object?>);
-    _snack('Restored');
-  }
-
-  void _snack(String text) => showTopToast(context, text);
-
-  /// تغییر تم ProScreen بین Dark و Light
-  void _toggleTheme() {
-    setState(() {
-      _isDarkTheme = !_isDarkTheme;
-    });
-    _applyProTheme();
-  }
-
-  /// اعمال تم روی چارت ProScreen
-  void _applyProTheme() {
-    final dark = _isDarkTheme;
-    final bg = dark ? const Color(0xFF131722) : Colors.white;
-    final text = dark ? const Color(0xFFD1D4DC) : const Color(0xFF191919);
-    final grid = dark ? const Color(0xFF2A2E39) : const Color(0xFFEFF2F5);
-    final border = dark ? const Color(0xFF2A2E39) : const Color(0xFFD6DCDE);
-
-    final chart = pro.chart;
-    final o = chart.options;
-    chart.applyOptions(
-      o.copyWith(
-        layout: o.layout.copyWith(backgroundColor: bg, textColor: text),
-        grid: GridOptions(
-          vertLines: GridLineOptions(color: grid),
-          horzLines: GridLineOptions(color: grid),
-        ),
-        rightPriceScale: o.rightPriceScale.copyWith(borderColor: border),
-        timeScale: o.timeScale.copyWith(borderColor: border),
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    selection.removeListener(_onAssetChanged);
-    _tickSub?.cancel();
-    // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
-    // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      SwmProChart(
-        controller: pro,
-        intervals: _intervals,
-        showDrawingToolbar: true,
-        onIntervalChanged: _load,
-        onSymbolTap: () => _snack('Pick the asset in the Watchlist tab'),
-        actions: [
-          IconButton(
-            tooltip: _isDarkTheme ? 'Light theme' : 'Dark theme',
-            icon: Icon(_isDarkTheme ? Icons.light_mode : Icons.dark_mode),
-            onPressed: _toggleTheme,
-          ),
-          IconButton(
-            tooltip: 'Save chart',
-            icon: const Icon(Icons.save_outlined),
-            onPressed: _save,
-          ),
-          IconButton(
-            tooltip: 'Restore chart',
-            icon: const Icon(Icons.restore),
-            onPressed: _restore,
-          ),
-        ],
-      ),
-      if (_loading) const Center(child: CircularProgressIndicator()),
-    ],
-  );
-}
-
-// ============================================================
 // 8. Watchlist tab
 // ============================================================
 class WatchlistScreen extends StatefulWidget {
@@ -5121,6 +3409,1858 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
       ),
       subtitle: Text(a.displayName),
       trailing: trailing,
+    );
+  }
+}
+
+class HistoryScreen extends StatefulWidget {
+  const HistoryScreen({super.key});
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  List<OrderModel> _orders = [];
+  bool _loading = true;
+  String _timeFilter = 'all'; // all | today | week | month | threemonths
+  RealtimeChannel? _realtimeChannel;
+  bool _loggedIn = false;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _loggedIn = supabase.auth.currentSession != null;
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      if (!mounted) return;
+      final hasSession = auth.session != null;
+      if (hasSession == _loggedIn) return;
+      setState(() => _loggedIn = hasSession);
+      if (hasSession) {
+        _loadOrders();
+        _setupRealtime();
+      } else {
+        _realtimeChannel?.unsubscribe();
+        _realtimeChannel = null;
+        setState(() {
+          _orders = [];
+          _loading = false;
+        });
+      }
+    });
+    if (_loggedIn) {
+      _loadOrders();
+      _setupRealtime();
+    }
+  }
+
+  @override
+  void dispose() {
+    _realtimeChannel?.unsubscribe();
+    _authSub?.cancel();
+    super.dispose();
+  }
+
+  void _setupRealtime() {
+    _realtimeChannel = supabase
+        .channel('public:orders')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'orders',
+          callback: (payload) {
+            _loadOrders();
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _loadOrders() async {
+    if (supabase.auth.currentUser == null) {
+      setState(() {
+        _orders = [];
+        _loading = false;
+      });
+      return;
+    }
+    setState(() => _loading = true);
+    try {
+      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      setState(() {
+        _orders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('Error loading orders: $e');
+      setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _closeOrder(OrderModel order) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Close ${order.symbol}'),
+        content: const Text('Close at current market price (server-side).'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Close Order'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      try {
+        await supabase.rpc('close_order', params: {'p_order_id': order.id});
+        if (mounted) {
+          showTopToast(context, 'Close request sent to engine', ok: true);
+        }
+        _loadOrders();
+      } catch (e) {
+        if (mounted) {
+          showTopToast(context, orderErrorMessage(e));
+        }
+      }
+    }
+  }
+
+  Future<void> _cancelOrder(OrderModel order) async {
+    try {
+      await supabase.rpc('cancel_order', params: {'p_id': order.id});
+      _loadOrders();
+    } catch (e) {
+      if (mounted) {
+        showTopToast(context, orderErrorMessage(e));
+      }
+    }
+  }
+
+  Future<void> _editOrder(OrderModel order) async {
+    // تعریف کنترلرها در ابتدای متد برای جلوگیری از خطای Undefined
+    final tpCtrl = TextEditingController(
+      text: order.takeProfit?.toString() ?? '',
+    );
+    final slCtrl = TextEditingController(
+      text: order.stopLoss?.toString() ?? '',
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Edit ${order.symbol}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: tpCtrl,
+              decoration: const InputDecoration(labelText: 'Take Profit'),
+              keyboardType: TextInputType.number,
+              inputFormatters: const [NumericTextFormatter()],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: slCtrl,
+              decoration: const InputDecoration(labelText: 'Stop Loss'),
+              keyboardType: TextInputType.number,
+              inputFormatters: const [NumericTextFormatter()],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      try {
+        // اصلاح نام پارامترها برای هماهنگی با تابع دیتابیس
+        await supabase.rpc(
+          'edit_order',
+          params: {
+            'p_order_id': order.id,
+            'p_take_profit': tpCtrl.text.isEmpty
+                ? null
+                : double.parse(tpCtrl.text),
+            'p_stop_loss': slCtrl.text.isEmpty
+                ? null
+                : double.parse(slCtrl.text),
+          },
+        );
+        _loadOrders();
+      } catch (e) {
+        if (mounted) {
+          showTopToast(context, orderErrorMessage(e));
+        }
+      }
+    }
+  }
+
+  @override
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final visible = _orders
+        .where((o) => _matchesTime(o.createdAt, now))
+        .toList();
+    final closed = visible.where((o) => o.status == 'closed').toList();
+    final totalProfit = closed.fold<double>(0, (s, o) => s + (o.pnl ?? 0));
+    final bySymbol = <String, double>{};
+    for (final o in closed) {
+      bySymbol[o.symbol] = (bySymbol[o.symbol] ?? 0) + (o.pnl ?? 0);
+    }
+    const upColor = Color(0xFF26A69A);
+    const downColor = Color(0xFFEF5350);
+
+    if (!_loggedIn) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('History')),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_outline, size: 48, color: Colors.white24),
+              const SizedBox(height: 16),
+              const Text(
+                'Please sign in to view your order history',
+                style: TextStyle(color: Colors.white70, fontSize: 15),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('History')),
+      body: Column(
+        children: [
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                for (final f in const [
+                  ('all', 'All'),
+                  ('today', 'Today'),
+                  ('week', 'Week'),
+                  ('month', 'Month'),
+                  ('threemonths', '3 months'),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(f.$2, style: const TextStyle(fontSize: 12)),
+                    selected: _timeFilter == f.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _timeFilter = f.$1),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: kCardColor,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kBorderColor),
+              ),
+              child: Row(
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Total profit',
+                        style: TextStyle(fontSize: 12, color: kGreyText),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${totalProfit >= 0 ? '+' : ''}\$${totalProfit.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: totalProfit >= 0 ? upColor : downColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  if (_loading)
+                    const CircularProgressIndicator(strokeWidth: 2)
+                  else
+                    Text(
+                      '${visible.length} trades',
+                      style: TextStyle(fontSize: 12, color: kGreyText),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (bySymbol.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Symbols',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final e in bySymbol.entries)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          Text(
+                            _symName(e.key),
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: kGreyText.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              e.key.toLowerCase(),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Colors.grey,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            '${e.value >= 0 ? '+' : ''}\$${e.value.toStringAsFixed(2)}',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: e.value >= 0 ? upColor : downColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : visible.isEmpty
+                ? const Center(child: Text('No orders found'))
+                : ListView.builder(
+                    padding: const EdgeInsets.only(top: 8, bottom: 16),
+                    itemCount: visible.length,
+                    itemBuilder: (ctx, i) {
+                      final o = visible[i];
+                      final pnl = o.status == 'closed' ? o.pnl : null;
+                      final pnlColor = (pnl ?? 0) >= 0 ? upColor : downColor;
+                      final statusColor = o.status == 'closed'
+                          ? upColor
+                          : o.status == 'cancelled'
+                          ? Colors.grey
+                          : Theme.of(context).colorScheme.primary;
+                      return Card(
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    _fmtDate(o.createdAt),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: kGreyText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    o.status.toUpperCase(),
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    pnl == null
+                                        ? '—'
+                                        : '${pnl >= 0 ? '+' : ''}\$${pnl.abs().toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: pnlColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${_symName(o.symbol)} ${o.side.toUpperCase()} ${formatSizeFor(o.symbol, o.size)}',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${o.status == 'pending' ? (o.pendingPrice?.toStringAsFixed(2) ?? '—') : (o.entryPrice?.toStringAsFixed(2) ?? '—')} → ${o.exitPrice?.toStringAsFixed(2) ?? (o.status == 'open' ? 'open' : '---')}',
+                                style: TextStyle(
+                                  color: kGreyText,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Text(
+                                    'S/L: ${o.stopLoss ?? '-'}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    'T/P: ${o.takeProfit ?? '-'}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    'Lev ×${o.leverage} • Commission: \$${o.commission.toStringAsFixed(2)}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ],
+                              ),
+
+                              if (o.status == 'open')
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    OutlinedButton(
+                                      onPressed: () => _closeOrder(o),
+                                      child: const Text('CLOSE'),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton(
+                                      onPressed: () => _editOrder(o),
+                                      child: const Text('EDIT'),
+                                    ),
+                                  ],
+                                ),
+                              if (o.status == 'pending')
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    OutlinedButton(
+                                      onPressed: () => _cancelOrder(o),
+                                      child: const Text('CANCEL'),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton(
+                                      onPressed: () => _editOrder(o),
+                                      child: const Text('EDIT'),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _matchesTime(DateTime? t, DateTime now) {
+    switch (_timeFilter) {
+      case 'today':
+        return t != null &&
+            t.year == now.year &&
+            t.month == now.month &&
+            t.day == now.day;
+      case 'week':
+        return t != null && !t.isBefore(now.subtract(const Duration(days: 7)));
+      case 'month':
+        return t != null && !t.isBefore(DateTime(now.year, now.month, 1));
+      case 'threemonths':
+        return t != null && !t.isBefore(DateTime(now.year, now.month - 2, 1));
+      default:
+        return true;
+    }
+  }
+
+  String _symName(String symbol) {
+    const map = {
+      'XAUUSD': 'GOLD',
+      'XAGUSD': 'SILVER',
+      'BTCUSD': 'BITCOIN',
+      'ETHUSD': 'ETHEREUM',
+      'EURUSD': 'EUR/USD',
+      'GBPUSD': 'GBP/USD',
+      'UKOIL': 'BRENT OIL',
+      'USOIL': 'WTI OIL',
+      'US30': 'DOW JONES',
+    };
+    return map[symbol] ?? symbol;
+  }
+
+  String _fmtDate(DateTime? dt) {
+    if (dt == null) return '—';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${months[dt.month - 1]} ${dt.day} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+}
+
+// ============================================================
+// ۳. کلاس‌های دارایی و انتخاب
+// ============================================================
+class Asset {
+  final String symbol;
+  final String displayName;
+  final String shortName;
+  final String imageUrl;
+  final String? quoteImageUrl;
+  final IconData icon;
+  final Color color;
+
+  const Asset({
+    required this.symbol,
+    required this.displayName,
+    required this.shortName,
+    required this.imageUrl,
+    this.quoteImageUrl,
+    required this.icon,
+    required this.color,
+  });
+}
+
+const List<Asset> kAssets = [
+  Asset(
+    symbol: 'XAUUSD',
+    displayName: 'Gold',
+    shortName: 'XAU',
+    imageUrl: 'https://file.trendofx.com/broker/img/xauusd12.png',
+    icon: Icons.monetization_on,
+    color: Color(0xFFFFC107),
+  ),
+  Asset(
+    symbol: 'XAGUSD',
+    displayName: 'Silver',
+    shortName: 'XAG',
+    imageUrl: 'https://file.trendofx.com/broker/img/xagusd3.png',
+    icon: Icons.circle,
+    color: Color(0xFFB0BEC5),
+  ),
+  Asset(
+    symbol: 'US30',
+    displayName: 'Dow Jones',
+    shortName: 'US30',
+    imageUrl: 'https://file.trendofx.com/broker/img/us30.png',
+    icon: Icons.trending_up,
+    color: Color(0xFF1565C0),
+  ),
+  Asset(
+    symbol: 'BTCUSD',
+    displayName: 'Bitcoin',
+    shortName: 'BTC',
+    imageUrl:
+        'https://fa.trendo.com/wp-content/webp-express/webp-images/uploads/2026/06/bitcoin3-1.png.webp',
+    icon: Icons.currency_bitcoin,
+    color: Color(0xFFF7931A),
+  ),
+  Asset(
+    symbol: 'UKOIL',
+    displayName: 'Brent Crude',
+    shortName: 'BRENT',
+    imageUrl: 'https://file.trendofx.com/broker/img/ukousd.png',
+    icon: Icons.local_gas_station,
+    color: Color(0xFF2E7D32),
+  ),
+  Asset(
+    symbol: 'USOIL',
+    displayName: 'WTI Crude',
+    shortName: 'WTI',
+    imageUrl: 'https://file.trendofx.com/broker/img/usousd.png',
+    icon: Icons.local_gas_station,
+    color: Color(0xFF1B5E20),
+  ),
+
+  Asset(
+    symbol: 'ETHUSD',
+    displayName: 'Ethereum',
+    shortName: 'ETH',
+    imageUrl: 'https://file.trendofx.com/broker/img/ethusd.png',
+    icon: Icons.circle,
+    color: Color(0xFF627EEA),
+  ),
+];
+
+class AssetSelection extends ChangeNotifier {
+  Asset _asset = kAssets.first;
+  Asset get asset => _asset;
+  void select(Asset asset) {
+    if (asset.symbol == _asset.symbol) return;
+    _asset = asset;
+    notifyListeners();
+  }
+}
+
+final AssetSelection selection = AssetSelection();
+
+int pricePrecision(String symbol) => switch (symbol) {
+  'EURUSD' || 'GBPUSD' => 5,
+  'UKOIL' || 'USOIL' => 3,
+  'US30' => 2,
+  _ => 2,
+};
+
+// مشخصات نمادها (InstrumentSpec، kInstrumentSpecs، instrumentSpecFor،
+// decimalsForStep، commissionEstimate و کمک‌کننده‌های حجم) در ماژول مستقل
+// lib/instrument_utils.dart قرار دارند تا بدون نیاز به راه‌اندازی Supabase
+// قابل تست واحد باشند.
+
+// رنگ‌های تم تیره Trendo — هماهنگ با صفحه پوزیشن
+const kBgColor = Color(0xFF131722);
+const kCardColor = Color(0xFF1E222D);
+const kBorderColor = Color(0xFF2A2E39);
+const kTextColor = Colors.white;
+const kGreyText = Color(0xFF787B86);
+
+// لوریج ثابت سیستم — همه سفارش‌ها با این لوریج ثبت می‌شوند
+const int kDefaultLeverage = 300;
+
+PriceFormat priceFormatFor(String symbol) {
+  final p = pricePrecision(symbol);
+  return PriceFormat.price(precision: p, minMove: 1 / math.pow(10, p));
+}
+
+// ============================================================
+// ۴. سرویس Biquote
+// ============================================================
+class MarketData {
+  const MarketData(this.bars, this.volumes);
+  final List<CandlestickData> bars;
+  final List<double> volumes;
+  bool get hasVolume => volumes.any((v) => v > 0);
+  static const empty = MarketData([], []);
+}
+
+class BiquoteService {
+  static const String _baseUrl = 'https://biquote.io/api';
+
+  static Future<MarketData> fetchCandles({
+    required String symbol,
+    required String interval,
+    int limit = 500,
+  }) async {
+    final url = '$_baseUrl/$symbol/ohlc?interval=$interval&limit=$limit';
+    try {
+      final res = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return MarketData.empty;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final bars = data['bars'] as List<dynamic>? ?? [];
+      final byTime = <int, (CandlestickData, double)>{};
+      for (final bar in bars) {
+        final b = bar as Map<String, dynamic>;
+        final t =
+            DateTime.parse(b['openTime'] as String).millisecondsSinceEpoch ~/
+            1000;
+        final v = b['volume'] ?? b['tickVolume'] ?? b['vol'] ?? b['v'];
+        byTime[t] = (
+          CandlestickData(
+            time: t,
+            open: (b['open'] as num).toDouble(),
+            high: (b['high'] as num).toDouble(),
+            low: (b['low'] as num).toDouble(),
+            close: (b['close'] as num).toDouble(),
+          ),
+          v is num ? v.toDouble() : 0.0,
+        );
+      }
+      final times = byTime.keys.toList()..sort();
+      return MarketData(
+        [for (final t in times) byTime[t]!.$1],
+        [for (final t in times) byTime[t]!.$2],
+      );
+    } catch (e) {
+      return MarketData.empty;
+    }
+  }
+
+  static Future<double?> fetchLatestPrice(String symbol) async {
+    try {
+      final res = await http
+          .get(Uri.parse('$_baseUrl/$symbol'))
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return (data['mid'] as num?)?.toDouble() ??
+          (data['last'] as num?)?.toDouble() ??
+          (data['price'] as num?)?.toDouble();
+    } catch (e) {
+      return null;
+    }
+  }
+}
+
+const List<String> kChartIntervals = [
+  '1m',
+  '3m',
+  '5m',
+  '15m',
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '6h',
+  '8h',
+  '12h',
+  '1D',
+];
+
+// interval -> seconds lookup (full set)
+const Map<String, int> kIntervalSeconds = {
+  '1m': 60,
+  '3m': 180,
+  '5m': 300,
+  '15m': 900,
+  '30m': 1800,
+  '1h': 3600,
+  '2h': 7200,
+  '4h': 14400,
+  '6h': 21600,
+  '8h': 28800,
+  '12h': 43200,
+  '1D': 86400,
+};
+
+CandlestickData? mergeTick(
+  CandlestickData last,
+  double price,
+  String interval,
+) {
+  final lastTime = last.time.toInt();
+  final tf = kIntervalSeconds[interval] ?? 0;
+  final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+  final steps = tf == 0 ? 0 : math.max(0, (now - lastTime) ~/ tf);
+  if (steps == 0) {
+    return CandlestickData(
+      time: lastTime,
+      open: last.open,
+      high: math.max(last.high, price),
+      low: math.min(last.low, price),
+      close: price,
+    );
+  }
+  return CandlestickData(
+    time: lastTime + steps * tf,
+    open: last.close,
+    high: math.max(last.close, price),
+    low: math.min(last.close, price),
+    close: price,
+  );
+}
+
+// ============================================================
+// ۷. PositionsScreen — Account summary & open/pending orders
+// (Trendo-style dark theme)
+// ============================================================
+class PositionsScreen extends StatefulWidget {
+  const PositionsScreen({super.key});
+  @override
+  State<PositionsScreen> createState() => _PositionsScreenState();
+}
+
+class _PositionsScreenState extends State<PositionsScreen> {
+  Map<String, dynamic>? _summary;
+  String? _summaryError;
+  List<OrderModel> _myOrders = [];
+  final Map<String, double?> _livePrices = {};
+  final Map<String, String> _marketStates = {};
+  // آخرین زمان دریافت tick به تفکیک نماد — برای گیت «قیمت تازه»
+  final Map<String, DateTime> _lastTickAt = {};
+  // اندازه قرارداد (contract_size) هر نماد از جدول instruments — برای محاسبه PnL
+  final Map<String, double> _contractSizes = {};
+  DateTime? _lastFetch;
+  Timer? _timer;
+  final BiquoteStreamService _stream = BiquoteStreamService();
+  StreamSubscription<Map<String, dynamic>>? _tickSub;
+  StreamSubscription<AuthState>? _authSub;
+  RealtimeChannel? _ordersChannel;
+
+  // رنگ‌های تم ترندو
+  static const Color bgColor = Color(0xFF131722);
+  static const Color cardColor = Color(0xFF1E222D);
+  static const Color borderColor = Color(0xFF2A2E39);
+  static const Color textColor = Colors.white;
+  static const Color greyText = Color(0xFF787B86);
+  static const Color green = Color(0xFF26A69A);
+  static const Color red = Color(0xFFEF5350);
+
+  int _precisionFor(String symbol) => switch (symbol) {
+    'EURUSD' || 'GBPUSD' => 5,
+    'UKOIL' || 'USOIL' => 3,
+    _ => 2,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    final signedIn = supabase.auth.currentSession != null;
+    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+      if (!mounted) return;
+      if (auth.session != null) {
+        _refresh();
+        _connectStream();
+        _loadInstruments();
+        _setupRealtimeOrders();
+      } else {
+        setState(() {
+          _summary = null;
+          _summaryError = null;
+          _myOrders = [];
+          _contractSizes.clear();
+          _livePrices.clear();
+          _marketStates.clear();
+          _lastTickAt.clear();
+        });
+      }
+    });
+    if (signedIn) {
+      _refresh().then((_) => _connectStream());
+      _loadInstruments();
+      _setupRealtimeOrders();
+    }
+    _timer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => _refreshThrottled(),
+    );
+  }
+
+  /// بارگذاری اندازه قرارداد نمادها از جدول instruments برای محاسبه PnL
+  Future<void> _loadInstruments() async {
+    if (supabase.auth.currentUser == null) return;
+    try {
+      final res = await supabase
+          .from('instruments')
+          .select('symbol, contract_size');
+      if (!mounted) return;
+      final Map<String, double> sizes = {};
+      for (final row in res as List) {
+        final map = row as Map;
+        final sym = map['symbol'] as String?;
+        final cs = (map['contract_size'] as num?)?.toDouble();
+        if (sym != null && cs != null && cs > 0) sizes[sym] = cs;
+      }
+      setState(() => _contractSizes.addAll(sizes));
+    } catch (e) {
+      debugPrint('_loadInstruments failed: $e');
+    }
+  }
+
+  /// اشتراک realtime روی جدول orders کاربر — به‌روزرسانی بلافاصلهٔ UI
+  /// پس از هر تغییری که موتور Python در سفارش‌ها ایجاد می‌کند.
+  void _setupRealtimeOrders() {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    _ordersChannel?.unsubscribe();
+    _ordersChannel = supabase
+        .channel('public:orders:${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            if (!mounted) return;
+            _loadMyOrders();
+            _loadSummary();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _tickSub?.cancel();
+    _authSub?.cancel();
+    _ordersChannel?.unsubscribe();
+    // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
+    // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
+    super.dispose();
+  }
+
+  void _refreshThrottled() {
+    final now = DateTime.now();
+    final last = _lastFetch;
+    if (last != null && now.difference(last).inSeconds < 5) return;
+    _lastFetch = now;
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    if (supabase.auth.currentUser == null) return;
+    await Future.wait([_loadSummary(), _loadMyOrders()]);
+    // Live prices now come from WebSocket.
+  }
+
+  Future<void> _loadSummary({bool retried = false}) async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    try {
+      final res = await supabase.rpc('get_account_summary');
+      if (!mounted) return;
+      final Map<String, dynamic>? row;
+      if (res is List) {
+        row = res.isEmpty ? null : (res.first as Map).cast<String, dynamic>();
+      } else if (res is Map) {
+        row = res.cast<String, dynamic>();
+      } else {
+        row = null;
+      }
+      if (row != null) {
+        setState(() {
+          _summary = row;
+          _summaryError = null;
+        });
+      } else {
+        await _fallbackSummary(user.id);
+      }
+    } catch (e) {
+      debugPrint('_loadSummary failed: $e');
+      if (!retried) {
+        await Future.delayed(const Duration(milliseconds: 700));
+        await _loadSummary(retried: true);
+      } else {
+        await _fallbackSummary(user.id);
+        if (mounted) {
+          setState(
+            () => _summaryError =
+                'Summary unavailable — showing cached server data: $e',
+          );
+        }
+      }
+    }
+  }
+
+  /// Safety net: اگر get_account_summary در دسترس نباشد، مقادیر کش‌شدهٔ
+  /// موتور را از ردیف profile می‌خوانیم. هیچ محاسبهٔ client-side انجام
+  /// نمی‌شود — PnL/balance/margin مرجع موتور Python هستند.
+  Future<void> _fallbackSummary(String userId) async {
+    try {
+      final prof = await supabase
+          .from('profiles')
+          .select(
+            'balance, liquidated, equity, used_margin, free_margin, '
+            'margin_level',
+          )
+          .eq('id', userId)
+          .single();
+      if (!mounted) return;
+      setState(
+        () => _summary = {
+          'balance': prof['balance'],
+          'equity': prof['equity'],
+          'used_margin': prof['used_margin'],
+          'free_margin': prof['free_margin'],
+          'margin_level': prof['margin_level'],
+          'liquidated': prof['liquidated'] == true,
+        },
+      );
+    } catch (e) {
+      debugPrint('_fallbackSummary failed: $e');
+      if (!mounted) return;
+      setState(
+        () => _summary = {
+          'balance': null,
+          'equity': null,
+          'used_margin': null,
+          'free_margin': null,
+          'margin_level': null,
+          'floating_pnl': null,
+          'liquidated': false,
+        },
+      );
+    }
+  }
+
+  Future<void> _loadMyOrders({bool retried = false}) async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    try {
+      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      if (mounted) {
+        setState(() {
+          _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
+        });
+        // Subscribe to new open symbols
+        if (_tickSub != null) {
+          final syms = _myOrders
+              .where((o) => o.status == 'open')
+              .map((o) => o.symbol)
+              .toSet()
+              .toList();
+          if (syms.isNotEmpty) _stream.subscribe(syms);
+        }
+      }
+    } catch (e) {
+      debugPrint('_loadMyOrders failed: $e');
+      if (!retried) {
+        await Future.delayed(const Duration(milliseconds: 700));
+        await _loadMyOrders(retried: true);
+      }
+    }
+  }
+
+  Future<void> _connectStream() async {
+    if (supabase.auth.currentUser == null) return;
+    try {
+      _tickSub?.cancel();
+      _tickSub = _stream.tickStream.listen((tick) {
+        final symbol = tick['symbol'] as String?;
+        if (symbol == null) return;
+        final state = tick['marketState'] as String?;
+        if (state != null) {
+          _marketStates[symbol] = state;
+        } else if (tick['stale'] == true) {
+          _marketStates[symbol] = 'closed';
+        }
+        final mid =
+            (tick['mid'] as num?)?.toDouble() ??
+            (((tick['bid'] as num?)?.toDouble() ?? 0) +
+                    ((tick['ask'] as num?)?.toDouble() ?? 0)) /
+                2;
+        if (mid > 0) {
+          _lastTickAt[symbol] = DateTime.now();
+          if (mounted) {
+            setState(() => _livePrices[symbol] = mid);
+          }
+        }
+      });
+      await _stream.connect();
+      final symbols = _myOrders
+          .where((o) => o.status == 'open')
+          .map((o) => o.symbol)
+          .toSet()
+          .toList();
+      if (symbols.isNotEmpty) await _stream.subscribe(symbols);
+    } catch (e) {
+      debugPrint('Positions stream failed: $e');
+    }
+  }
+
+  // PnL نمایشی صرفاً از سمت سرور (ردیف profile یا سفارش) می‌آید؛
+  // هیچ محاسبهٔ client-side نباید وجود داشته باشد.
+
+  static const Duration _maxTickAge = Duration(seconds: 5);
+
+  /// قیمت تنها زمانی «زنده» محسوب می‌شود که اخیراً tick دریافت شده باشد.
+  bool _isFresh(String symbol) {
+    final t = _lastTickAt[symbol];
+    return t != null && DateTime.now().difference(t) < _maxTickAge;
+  }
+
+  bool _canTrade(String symbol) =>
+      _marketStates[symbol] != 'closed' && _isFresh(symbol);
+
+  String _fmtNum(double? v) => v == null ? '0.00' : v.toStringAsFixed(2);
+
+  String _fmtDateTime(DateTime? dt) {
+    if (dt == null) return '—';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${months[dt.month - 1]} ${dt.day} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  String _symbolDisplayName(String symbol) {
+    const map = {
+      'XAUUSD': 'GOLD',
+      'XAGUSD': 'SILVER',
+      'BTCUSD': 'BITCOIN',
+      'ETHUSD': 'ETHEREUM',
+      'EURUSD': 'EUR/USD',
+      'GBPUSD': 'GBP/USD',
+      'UKOIL': 'BRENT OIL',
+      'USOIL': 'WTI OIL',
+      'US30': 'DOW JONES',
+    };
+    return map[symbol] ?? symbol;
+  }
+
+  Future<void> _closeAllPositions() async {
+    if (_summary?['liquidated'] == true) {
+      showTopToast(context, 'Account is liquidated. Trading is disabled.');
+      return;
+    }
+    final openOrders = _myOrders.where((o) => o.status == 'open').toList();
+    final closedSymbols = openOrders
+        .where((o) => !_canTrade(o.symbol))
+        .map((o) => o.symbol)
+        .toSet();
+    if (closedSymbols.isNotEmpty) {
+      showTopToast(
+        context,
+        'Cannot close ${closedSymbols.join(', ')} — market(s) closed',
+        info: true,
+      );
+      return;
+    }
+    final openCount = openOrders.length;
+    if (openCount == 0) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: cardColor,
+        title: const Text(
+          'Close all positions',
+          style: TextStyle(color: textColor),
+        ),
+        content: Text(
+          'Close $openCount open position(s)? Each will be sent to the engine.',
+          style: const TextStyle(color: textColor),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel', style: TextStyle(color: greyText)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: red),
+            child: const Text('Close All'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    // فقط درخواست بستن دستی برای هر پوزیشن open ارسال می‌شود؛
+    // موتور Python واقعاً می‌بندد. هیچ منطق اجرایی در Flutter نیست.
+    for (final o in openOrders) {
+      try {
+        await supabase.rpc('close_order', params: {'p_order_id': o.id});
+      } catch (e) {
+        if (mounted) showTopToast(context, 'Error closing ${o.symbol}: $e');
+      }
+    }
+    await _refresh();
+    if (mounted) {
+      showTopToast(context, 'Close requests sent to engine', ok: true);
+    }
+  }
+
+  Future<void> _closeMyPosition(OrderModel order) async {
+    if (_summary?['liquidated'] == true) {
+      showTopToast(context, 'Account is liquidated. Trading is disabled.');
+      return;
+    }
+    if (!_canTrade(order.symbol)) {
+      showTopToast(context, 'Market is closed for ${order.symbol}', info: true);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: cardColor,
+        title: Text(
+          'Close ${order.symbol}',
+          style: const TextStyle(color: textColor),
+        ),
+        content: const Text(
+          'Close at current market price (server-side).',
+          style: TextStyle(color: textColor),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel', style: TextStyle(color: greyText)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: red),
+            child: const Text('Close Order'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await supabase.rpc('close_order', params: {'p_order_id': order.id});
+      if (mounted) {
+        showTopToast(context, 'Close request sent to engine', ok: true);
+      }
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        showTopToast(context, orderErrorMessage(e));
+      }
+    }
+  }
+
+  Future<void> _cancelMyOrder(OrderModel order) async {
+    try {
+      await supabase.rpc('cancel_order', params: {'p_id': order.id});
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        showTopToast(context, orderErrorMessage(e));
+      }
+    }
+  }
+
+  Future<void> _editMyOrder(OrderModel order) async {
+    final precision = _precisionFor(order.symbol);
+    final tpCtrl = TextEditingController(
+      text: order.takeProfit != null
+          ? order.takeProfit!.toStringAsFixed(precision)
+          : '0.00',
+    );
+    final slCtrl = TextEditingController(
+      text: order.stopLoss != null
+          ? order.stopLoss!.toStringAsFixed(precision)
+          : '0.00',
+    );
+
+    // رنگ‌های تم ترندو
+    const bgColor = Color(0xFF131722);
+    const panelColor = Color(0xFF1E222D);
+    const textColor = Colors.white;
+    const greyText = Color(0xFF787B86);
+    const borderColor = Color(0xFF2A2E39);
+    const green = Color(0xFF26A69A);
+    const red = Color(0xFFEF5350);
+
+    // استپر عددی: هر بار کلیک، 1 واحد به مقدار فعلی اضافه/کم می‌کند
+    Widget numRow(TextEditingController ctrl) {
+      const double step = 1.0; // گام یک واحد کامل
+      return Container(
+        decoration: BoxDecoration(
+          color: panelColor,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: borderColor),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.remove, size: 18, color: textColor),
+              onPressed: () {
+                var v = double.tryParse(ctrl.text) ?? 0;
+                v -= step;
+                if (v < 0) v = 0;
+                ctrl.text = v.toStringAsFixed(precision);
+              },
+            ),
+            Expanded(
+              child: TextField(
+                controller: ctrl,
+                textAlign: TextAlign.center,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                inputFormatters: const [
+                  NumericTextFormatter(allowDecimal: true),
+                ],
+                style: const TextStyle(
+                  color: textColor,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.add, size: 18, color: textColor),
+              onPressed: () {
+                var v = double.tryParse(ctrl.text) ?? 0;
+                v += step;
+                ctrl.text = v.toStringAsFixed(precision);
+              },
+            ),
+          ],
+        ),
+      );
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: Container(
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: borderColor),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // هدر رنگی
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: order.side == 'buy' ? green : red,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(11),
+                  ),
+                ),
+                child: Text(
+                  '${_symbolDisplayName(order.symbol)} ${order.side.toUpperCase()}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              // بدنه
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _infoRow(
+                      'Size',
+                      formatSizeFor(order.symbol, order.size),
+                      textColor,
+                    ),
+                    _infoRow('ID', order.id.substring(0, 8), textColor),
+                    _infoRow(
+                      'Opened at',
+                      order.entryPrice?.toStringAsFixed(precision) ?? '—',
+                      textColor,
+                    ),
+                    _infoRow(
+                      'On date',
+                      _fmtDateTime(order.createdAt),
+                      textColor,
+                    ),
+                    const SizedBox(height: 8),
+                    const Divider(height: 1, color: borderColor),
+                    const SizedBox(height: 8),
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6, top: 4),
+                      child: Text(
+                        'Take profit',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: greyText,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    numRow(tpCtrl),
+                    const SizedBox(height: 12),
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6, top: 4),
+                      child: Text(
+                        'Stop loss',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: greyText,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    numRow(slCtrl),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      height: 48,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: order.side == 'buy' ? green : red,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text(
+                          'Submit',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+    final tp = tpCtrl.text.isEmpty ? null : double.tryParse(tpCtrl.text);
+    final sl = slCtrl.text.isEmpty ? null : double.tryParse(slCtrl.text);
+
+    try {
+      await supabase.rpc(
+        'edit_order',
+        params: {
+          'p_order_id': order.id,
+          'p_take_profit': tp,
+          'p_stop_loss': sl,
+        },
+      );
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        showTopToast(context, orderErrorMessage(e));
+      }
+    }
+  }
+
+  // ویجت کمکی برای نمایش ردیف‌های اطلاعات ثابت
+  Widget _infoRow(String label, String value, Color textColor) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 13, color: Color(0xFF787B86)),
+          ),
+          const Spacer(),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: textColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _positionCard(OrderModel o) {
+    final precision = _precisionFor(o.symbol);
+    final isOpen = o.status == 'open';
+    final isPending = o.status == 'pending';
+    // برای سفارش‌های pending که entry_price/A 0 است، pending_price نمایش داده
+    // می‌شود؛ در غیر این صورت entry_price (مقدار واقعی ذخیره‌شده).
+    final displayPrice = isPending
+        ? (o.pendingPrice?.toStringAsFixed(precision) ?? '—')
+        : (o.entryPrice?.toStringAsFixed(precision) ?? '—');
+    // PnL هر کارت فقط از داده همان سفارش خوانده می‌شود؛ floating_pnl حساب
+    // تجمیعی است و نباید به هر موقعیت نسبت داده شود.
+    final last = _livePrices[o.symbol];
+    // PnL لحظه‌ای نمایشی — فقط برای پوزیشن‌های باز که قیمت زنده و
+    // contract_size معلوم دارند؛ مرجع قطعی همچنان سمت موتور/Supabase است.
+    // اگر در دسترس نبود، همان pnl ذخیره‌شدهٔ سفارش نمایش داده می‌شود
+    // (برای open معمولاً null → «—»).
+    final contractSize = _contractSizes[o.symbol];
+    final livePnl =
+        (isOpen && o.entryPrice != null && last != null && contractSize != null)
+        ? livePnlEstimate(
+            entryPrice: o.entryPrice!,
+            currentPrice: last,
+            size: o.size,
+            contractSize: contractSize,
+            isBuy: o.side == 'buy',
+          )
+        : null;
+    final pnlDisplay = livePnl ?? o.pnl;
+    final pnlDisplayUp = pnlDisplay != null && pnlDisplay >= 0;
+    final pnlDisplayColor = pnlDisplayUp ? green : red;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: o.side == 'buy'
+                      ? green.withValues(alpha: 0.15)
+                      : red.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  o.side.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: o.side == 'buy' ? green : red,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${_symbolDisplayName(o.symbol)} ${formatSizeFor(o.symbol, o.size)}',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: textColor,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                pnlDisplay == null
+                    ? '—'
+                    : '${pnlDisplayUp ? '+' : ''}\$${pnlDisplay.abs().toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  color: pnlDisplayColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                displayPrice,
+                style: const TextStyle(fontSize: 12, color: textColor),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(Icons.arrow_forward, size: 12, color: greyText),
+              ),
+              if (isOpen)
+                Text(
+                  last == null ? '—' : last.toStringAsFixed(precision),
+                  style: const TextStyle(fontSize: 12, color: textColor),
+                )
+              else
+                Text(
+                  o.exitPrice?.toStringAsFixed(precision) ?? '—',
+                  style: const TextStyle(fontSize: 12, color: textColor),
+                ),
+              const Spacer(),
+              if (o.stopLoss != null)
+                Text(
+                  'S/L ${o.stopLoss!.toStringAsFixed(precision)}',
+                  style: const TextStyle(fontSize: 11, color: greyText),
+                ),
+              if (o.takeProfit != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  'T/P ${o.takeProfit!.toStringAsFixed(precision)}',
+                  style: const TextStyle(fontSize: 11, color: greyText),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Commission: \$${o.commission.toStringAsFixed(2)} • Margin: '
+            '\$${o.margin.toStringAsFixed(2)}',
+            style: const TextStyle(fontSize: 11, color: greyText),
+          ),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: borderColor),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                _fmtDateTime(o.createdAt),
+                style: const TextStyle(fontSize: 11, color: greyText),
+              ),
+              const Spacer(),
+              if (isOpen) ...[
+                if (_canTrade(o.symbol))
+                  _actionBtn('CLOSE', red, () => _closeMyPosition(o))
+                else
+                  _actionBtn('MARKET CLOSED', greyText, () {}),
+                const SizedBox(width: 8),
+                _actionBtn('EDIT', greyText, () => _editMyOrder(o)),
+              ] else ...[
+                _actionBtn('CANCEL', red, () => _cancelMyOrder(o)),
+                const SizedBox(width: 8),
+                _actionBtn('EDIT', greyText, () => _editMyOrder(o)),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionBtn(String label, Color color, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          border: Border.all(color: color.withValues(alpha: 0.5)),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _summary;
+    final balance = (s?['balance'] as num?)?.toDouble();
+    final equity = (s?['equity'] as num?)?.toDouble();
+    final used = (s?['used_margin'] as num?)?.toDouble();
+    final free = (s?['free_margin'] as num?)?.toDouble();
+    final level = (s?['margin_level'] as num?)?.toDouble();
+    final openOrders = _myOrders.where((o) => o.status == 'open').toList();
+    final pendingOrders = _myOrders
+        .where((o) => o.status == 'pending')
+        .toList();
+
+    Widget statRow(
+      String label,
+      String value, {
+      bool bold = false,
+      Color? valueColor,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12.5, color: greyText)),
+          const Spacer(),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+              color: valueColor ?? textColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Scaffold(
+      backgroundColor: bgColor,
+      appBar: AppBar(
+        backgroundColor: bgColor,
+        elevation: 0,
+        title: const Text(
+          'Account',
+          style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh, color: textColor),
+            onPressed: _refresh,
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: _refresh,
+          color: green,
+          backgroundColor: cardColor,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              // کارت خلاصه حساب
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: cardColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: borderColor),
+                ),
+                child: Column(
+                  children: [
+                    statRow('Balance', '\$${_fmtNum(balance)}'),
+                    statRow(
+                      'Equity',
+                      '\$${_fmtNum(equity)}',
+                      bold: true,
+                      valueColor: green,
+                    ),
+                    statRow('Margin', '\$${_fmtNum(used)}'),
+                    statRow('Free margin', '\$${_fmtNum(free)}'),
+                    statRow(
+                      'Margin level',
+                      level == null ? '—' : '${level.toStringAsFixed(2)}',
+                    ),
+                    if (_summaryError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          _summaryError!,
+                          style: const TextStyle(color: red, fontSize: 11),
+                        ),
+                      ),
+                    if (s?['liquidated'] == true)
+                      Container(
+                        margin: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: red.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: red.withValues(alpha: 0.6)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              color: red,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Account liquidated: all positions were closed '
+                                'and balance is \$0. Trading is disabled.',
+                                style: TextStyle(
+                                  color: red,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+
+              // هدر سفارشات
+              Row(
+                children: [
+                  const Text(
+                    'Positions',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: textColor,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: openOrders.isEmpty ? null : _closeAllPositions,
+                    icon: const Icon(Icons.close, size: 16, color: red),
+                    label: const Text(
+                      'Close all',
+                      style: TextStyle(fontSize: 12, color: red),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              if (_myOrders.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Center(
+                    child: Text(
+                      'No open positions',
+                      style: TextStyle(fontSize: 13, color: greyText),
+                    ),
+                  ),
+                )
+              else ...[
+                for (final o in openOrders) _positionCard(o),
+                for (final o in pendingOrders) _positionCard(o),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -176,7 +176,32 @@ class ProChartController extends ChangeNotifier {
   set symbol(String? value) {
     _symbol = value;
     legend.options = _legend();
+    // The right-side last-value label and the legend draw the series title,
+    // which is fixed at creation time; keep it in sync with the symbol so it
+    // updates when the user changes the asset.
+    _updateMainSeriesTitle(value ?? '');
     notifyListeners();
+  }
+
+  /// Updates the price series' title to [title]; the right-side last-value
+  /// label and the legend draw it, so it must follow the symbol.
+  void _updateMainSeriesTitle(String title) {
+    final o = _main.options;
+    if (o.title == title) return;
+    switch (_type) {
+      case ProChartType.candles ||
+            ProChartType.hollowCandles ||
+            ProChartType.heikinAshi:
+        _main.applyOptions((o as CandlestickSeriesOptions).copyWith(title: title));
+      case ProChartType.bars:
+        _main.applyOptions((o as BarSeriesOptions).copyWith(title: title));
+      case ProChartType.line:
+        _main.applyOptions((o as LineSeriesOptions).copyWith(title: title));
+      case ProChartType.area:
+        _main.applyOptions((o as AreaSeriesOptions).copyWith(title: title));
+      case ProChartType.baseline:
+        _main.applyOptions((o as BaselineSeriesOptions).copyWith(title: title));
+    }
   }
 
   /// A label for the bars' interval (`1h`, `1D`…); shown and saved, the data
