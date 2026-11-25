@@ -69,7 +69,8 @@ class OrderModel {
     final entryPrice = (json['entry_price'] as num?)?.toDouble();
     final pendingPrice = (json['pending_price'] as num?)?.toDouble();
     // اولویت فعلی مدل: closed_price؛ در نبود آن، exit_price.
-    final exitPrice = (json['closed_price'] as num?)?.toDouble() ??
+    final exitPrice =
+        (json['closed_price'] as num?)?.toDouble() ??
         (json['exit_price'] as num?)?.toDouble();
     final takeProfit = (json['take_profit'] as num?)?.toDouble();
     final stopLoss = (json['stop_loss'] as num?)?.toDouble();

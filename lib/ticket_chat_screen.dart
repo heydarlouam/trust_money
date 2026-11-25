@@ -8,11 +8,19 @@ import 'package:trust_money/profile_models.dart';
 import 'package:trust_money/profile_widgets.dart';
 import 'package:trust_money/supabase_client.dart';
 import 'package:trust_money/theme.dart';
+import 'package:trust_money/unread_controller.dart';
 
 class TicketChatScreen extends StatefulWidget {
-  const TicketChatScreen({super.key, required this.ticketId});
+  const TicketChatScreen({
+    super.key,
+    required this.ticketId,
+    this.viewerRole = 'user',
+  });
 
   final String ticketId;
+
+  /// 'user' when a regular user views the chat, 'admin' for the admin team.
+  final String viewerRole;
 
   @override
   State<TicketChatScreen> createState() => _TicketChatScreenState();
@@ -27,17 +35,20 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
   bool _loading = true;
   String? _error;
   bool _sending = false;
+  bool _markingRead = false;
 
   RealtimeChannel? _channel;
 
   @override
   void initState() {
     super.initState();
+    UnreadController.instance.setActiveChat(widget.ticketId);
     _loadAll();
   }
 
   @override
   void dispose() {
+    UnreadController.instance.setActiveChat(null);
     final ch = _channel;
     if (ch != null) {
       unawaited(supabase.removeChannel(ch));
@@ -64,7 +75,9 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
     });
     try {
       // Fetch ticket metadata (status) via existing data layer.
-      final tickets = await fetchTickets();
+      final tickets = widget.viewerRole == 'admin'
+          ? await fetchAdminTickets()
+          : await fetchTickets();
       TicketModel? ticket;
       for (final t in tickets) {
         if (t.id == widget.ticketId) {
@@ -81,6 +94,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
       });
       _scrollToBottom();
       _setupRealtime();
+      _markIncomingRead();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -118,6 +132,31 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
             }
           });
           _scrollToBottom();
+          _markIncomingRead();
+        },
+      );
+      channel.onPostgresChanges(
+        event: PostgresChangeEvent.update,
+        schema: 'public',
+        table: 'ticket_messages',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'ticket_id',
+          value: widget.ticketId,
+        ),
+        callback: (payload) {
+          if (!mounted) return;
+          final data = payload.newRecord;
+          if (data.isEmpty) return;
+          final updated = TicketMessageModel.fromJson(data);
+          setState(() {
+            for (var i = 0; i < _messages.length; i++) {
+              if (_messages[i].id == updated.id) {
+                _messages[i] = updated;
+                break;
+              }
+            }
+          });
         },
       );
       channel.subscribe();
@@ -168,6 +207,37 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
       }
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  /// Marks all currently-unread *incoming* messages read via the RPC, then
+  /// updates local state and clears the unread counts. Guarded so concurrent
+  /// calls (real-time arrivals while the chat is open) never trigger duplicate
+  /// RPC calls.
+  Future<void> _markIncomingRead() async {
+    if (_markingRead) return;
+    final unread = _messages.any(
+      (m) => m.senderRole != widget.viewerRole && m.readAt == null,
+    );
+    if (!unread) return;
+    _markingRead = true;
+    try {
+      await markTicketMessagesRead(widget.ticketId);
+      if (!mounted) return;
+      final now = DateTime.now();
+      setState(() {
+        for (var i = 0; i < _messages.length; i++) {
+          final m = _messages[i];
+          if (m.senderRole != widget.viewerRole && m.readAt == null) {
+            _messages[i] = m.copyWith(readAt: now);
+          }
+        }
+      });
+      await UnreadController.instance.markTicketRead(widget.ticketId);
+    } catch (_) {
+      // Failure is non-fatal; counts reconcile on the next refresh.
+    } finally {
+      _markingRead = false;
     }
   }
 
@@ -244,7 +314,10 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
                     itemCount: _messages.length,
                     itemBuilder: (context, i) {
                       final msg = _messages[i];
-                      return _MessageBubble(message: msg);
+                      return _MessageBubble(
+                        message: msg,
+                        viewerRole: widget.viewerRole,
+                      );
                     },
                   ),
           ),
@@ -261,15 +334,16 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message});
+  const _MessageBubble({required this.message, required this.viewerRole});
 
   final TicketMessageModel message;
+  final String viewerRole;
 
   @override
   Widget build(BuildContext context) {
-    final isUser = message.senderRole == 'user';
+    final isOwn = message.senderRole == viewerRole;
     return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      alignment: isOwn ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -277,14 +351,14 @@ class _MessageBubble extends StatelessWidget {
           maxWidth: MediaQuery.of(context).size.width * 0.78,
         ),
         decoration: BoxDecoration(
-          color: isUser
+          color: isOwn
               ? Colors.red.withValues(alpha: 0.16)
               : const Color(0xFF2A2E39),
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(16),
             topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isUser ? 16 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 16),
+            bottomLeft: Radius.circular(isOwn ? 16 : 4),
+            bottomRight: Radius.circular(isOwn ? 4 : 16),
           ),
         ),
         child: Column(
@@ -299,6 +373,24 @@ class _MessageBubble extends StatelessWidget {
               fmtDateTime(message.createdAt),
               style: const TextStyle(color: kGreyText, fontSize: 10.5),
             ),
+            if (isOwn && message.readAt != null) ...[
+              const SizedBox(height: 2),
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.done_all, size: 13, color: Color(0xFF26A69A)),
+                  SizedBox(width: 3),
+                  Text(
+                    'Read',
+                    style: TextStyle(
+                      color: Color(0xFF26A69A),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

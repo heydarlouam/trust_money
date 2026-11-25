@@ -154,7 +154,8 @@ int _decimalsNeeded(double value) {
 }
 
 /// قالب‌بندی حجم با حفظ دقت واقعی مقدار (بدون گرد شدن).
-String _preservePrecision(double size) => size.toStringAsFixed(_decimalsNeeded(size));
+String _preservePrecision(double size) =>
+    size.toStringAsFixed(_decimalsNeeded(size));
 
 /// قالب‌بندی نمایشی حجم سفارش (فقط نمایش؛ مقدار واقعی تغییری نمی‌کند).
 ///

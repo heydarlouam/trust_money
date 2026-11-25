@@ -5,6 +5,7 @@ import 'package:trust_money/profile_models.dart';
 import 'package:trust_money/profile_widgets.dart';
 import 'package:trust_money/theme.dart';
 import 'package:trust_money/ticket_chat_screen.dart';
+import 'package:trust_money/unread_controller.dart';
 
 class TicketsScreen extends StatefulWidget {
   const TicketsScreen({super.key});
@@ -31,6 +32,7 @@ class _TicketsScreenState extends State<TicketsScreen> {
     });
     try {
       final tickets = await fetchTickets();
+      await UnreadController.instance.refresh();
       if (!mounted) return;
       setState(() {
         _tickets = tickets;
@@ -96,11 +98,16 @@ class _TicketsScreenState extends State<TicketsScreen> {
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, i) {
           final ticket = _tickets[i];
-          return _TicketCard(
-            ticket: ticket,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => TicketChatScreen(ticketId: ticket.id),
+          return ListenableBuilder(
+            listenable: UnreadController.instance,
+            builder: (context, _) => _TicketCard(
+              ticket: ticket,
+              unread: UnreadController.instance.unreadForTicket(ticket.id),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      TicketChatScreen(ticketId: ticket.id, viewerRole: 'user'),
+                ),
               ),
             ),
           );
@@ -111,9 +118,14 @@ class _TicketsScreenState extends State<TicketsScreen> {
 }
 
 class _TicketCard extends StatelessWidget {
-  const _TicketCard({required this.ticket, required this.onTap});
+  const _TicketCard({
+    required this.ticket,
+    required this.unread,
+    required this.onTap,
+  });
 
   final TicketModel ticket;
+  final int unread;
   final VoidCallback onTap;
 
   @override
@@ -143,6 +155,27 @@ class _TicketCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   TicketStatusBadge(ticket.status),
+                  if (unread > 0) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade700,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        unread >= 100 ? '99+' : '$unread',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 8),
@@ -346,9 +379,7 @@ class _NewTicketSheetState extends State<_NewTicketSheet> {
                         ),
                       )
                     : const Icon(Icons.send),
-                label: Text(
-                  _submitting ? 'Submitting…' : 'Submit Ticket',
-                ),
+                label: Text(_submitting ? 'Submitting…' : 'Submit Ticket'),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(50),
                   backgroundColor: Colors.red.shade700,

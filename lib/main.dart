@@ -10,11 +10,15 @@ import 'package:trust_money/app_toast.dart';
 import 'package:trust_money/instrument_utils.dart';
 import 'package:trust_money/biquote_stream.dart';
 import 'package:trust_money/order_model.dart';
+import 'package:trust_money/admin_tickets_screen.dart';
+import 'package:trust_money/profile_models.dart';
 import 'package:trust_money/profile_widgets.dart';
 import 'package:trust_money/deposit_screen.dart';
 import 'package:trust_money/withdraw_screen.dart';
 import 'package:trust_money/transactions_screen.dart';
+import 'package:trust_money/ticket_chat_screen.dart';
 import 'package:trust_money/tickets_screen.dart';
+import 'package:trust_money/unread_controller.dart';
 import 'package:trust_money/text_formatters.dart';
 import 'package:uuid/uuid.dart';
 
@@ -167,11 +171,13 @@ class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
   bool _loggedIn = false;
   StreamSubscription<AuthState>? _authSub;
+  final UnreadController _unread = UnreadController.instance;
 
   @override
   void initState() {
     super.initState();
     _loggedIn = supabase.auth.currentSession != null;
+    if (_loggedIn) _initUnread();
     _authSub = supabase.auth.onAuthStateChange.listen((auth) {
       final loggedIn = auth.session != null;
       if (loggedIn == _loggedIn) return;
@@ -180,7 +186,62 @@ class _HomeScreenState extends State<HomeScreen> {
         // پس از خروج، اگر کاربر در بخش محدود بود، به پروفایل (ورود) برمی‌گردد
         if (!loggedIn && _tab >= 3) _tab = 5;
       });
+      if (loggedIn) {
+        _initUnread();
+      } else {
+        _unread.onIncomingMessage = null;
+      }
     });
+  }
+
+  Future<void> _initUnread() async {
+    final user = supabase.auth.currentUser;
+    if (user == null) return;
+    var admin = false;
+    try {
+      final data = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+      admin = (data?['role'] as String?) == 'admin';
+    } catch (_) {
+      // Non-fatal; counts/notifications initialize as a regular user.
+    }
+    if (!mounted) return;
+    _unread.onIncomingMessage = (msg) => _showIncomingNotification(msg, admin);
+    await _unread.initialize(admin: admin);
+  }
+
+  void _showIncomingNotification(TicketMessageModel msg, bool admin) {
+    if (!mounted) return;
+    const maxLen = 70;
+    final snippet = msg.message.length > maxLen
+        ? '${msg.message.substring(0, maxLen)}…'
+        : msg.message;
+    final shortId = msg.ticketId.length > 8
+        ? msg.ticketId.substring(0, 8)
+        : msg.ticketId;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('New message — ticket #$shortId\n$snippet'),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => TicketChatScreen(
+                  ticketId: msg.ticketId,
+                  viewerRole: admin ? 'admin' : 'user',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
   }
 
   @override
@@ -772,6 +833,9 @@ class _ProfilePageState extends State<ProfilePage> {
         _loading = false;
       });
       if ((data['role'] as String?) == 'admin') _loadUsers();
+      UnreadController.instance.initialize(
+        admin: (data['role'] as String?) == 'admin',
+      );
     } catch (e) {
       setState(() {
         _error = 'Failed to load profile.';
@@ -1064,18 +1128,36 @@ class _ProfilePageState extends State<ProfilePage> {
       ),
     ];
 
-    List<Widget> supportSection() => [
-      const _SectionHeader(icon: Icons.support_agent, title: 'Support'),
-      const SizedBox(height: 10),
-      ProfileModuleCard(
-        icon: Icons.chat_bubble_outline,
-        title: 'Support Tickets',
-        subtitle: 'Contact support and track your requests',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const TicketsScreen())),
-      ),
-    ];
+    List<Widget> supportSection() {
+      final admin = (_profile?['role'] as String?) == 'admin';
+      return [
+        const _SectionHeader(icon: Icons.support_agent, title: 'Support'),
+        const SizedBox(height: 10),
+        ListenableBuilder(
+          listenable: UnreadController.instance,
+          builder: (context, _) {
+            final unread = UnreadController.instance.totalUnread;
+            return ProfileModuleCard(
+              icon: Icons.chat_bubble_outline,
+              title: 'Support Tickets',
+              subtitle: admin
+                  ? 'Manage user support requests'
+                  : 'Contact support and track your requests',
+              trailingBadge: unread > 0
+                  ? (unread >= 100 ? '99+' : '$unread')
+                  : null,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => admin
+                      ? const AdminTicketsScreen()
+                      : const TicketsScreen(),
+                ),
+              ),
+            );
+          },
+        ),
+      ];
+    }
 
     Widget adminCard() => Card(
       child: Padding(

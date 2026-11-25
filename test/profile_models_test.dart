@@ -256,4 +256,31 @@ void main() {
       expect(t.lastMessageAt, isNotNull);
     });
   });
+
+  group('TicketMessageModel', () {
+    test('parses read_at', () {
+      final m = TicketMessageModel.fromJson({
+        'id': 'msg-1',
+        'ticket_id': 'ticket-1',
+        'sender_role': 'admin',
+        'message': 'hello',
+        'read_at': '2025-11-25T10:00:00Z',
+      });
+      expect(m.readAt, isNotNull);
+      expect(m.senderRole, 'admin');
+    });
+
+    test('read_at defaults to null', () {
+      final m = TicketMessageModel.fromJson({'id': 'msg-2'});
+      expect(m.readAt, isNull);
+    });
+
+    test('copyWith replaces readAt', () {
+      final m = TicketMessageModel.fromJson({'id': 'msg-3'});
+      final now = DateTime.now();
+      final updated = m.copyWith(readAt: now);
+      expect(updated.readAt, now);
+      expect(updated.id, 'msg-3');
+    });
+  });
 }

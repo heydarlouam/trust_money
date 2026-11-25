@@ -10,15 +10,18 @@ import 'biquote_stream_web_stub.dart'
 /// Server pushes `ReceiveTick` events for every subscribed symbol;
 /// subscribe/unsubscribe are hub methods.
 class BiquoteStreamService {
-  static final BiquoteStreamService _instance = BiquoteStreamService._internal();
+  static final BiquoteStreamService _instance =
+      BiquoteStreamService._internal();
   factory BiquoteStreamService() => _instance;
   BiquoteStreamService._internal();
 
   HubConnection? _connection;
   StreamController<Map<String, dynamic>> _tickController =
       StreamController<Map<String, dynamic>>.broadcast();
+
   /// نمادهای خواسته‌شده توسط کل اپ (union خواسته همه صفحات).
   final Set<String> _desired = {};
+
   /// نمادهایی که در جلسه فعلی اتصال واقعاً روی سیم Subscribe شده‌اند.
   final Set<String> _subscribed = {};
   bool _isConnected = false;
@@ -48,7 +51,8 @@ class BiquoteStreamService {
       return;
     }
     if (_isConnected) return;
-    if (_connection != null) return; // در حال reconnect خودکار؛ اتصال جدید نساز.
+    if (_connection != null)
+      return; // در حال reconnect خودکار؛ اتصال جدید نساز.
 
     _connection = HubConnectionBuilder()
         .withUrl('https://biquote.io/hubs/tick')

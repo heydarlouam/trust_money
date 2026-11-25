@@ -206,12 +206,16 @@ class ProfileModuleCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
+    this.trailingBadge,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
+
+  /// When non-null, replaces the chevron with a compact unread badge.
+  final String? trailingBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -237,7 +241,23 @@ class ProfileModuleCard extends StatelessWidget {
           subtitle,
           style: const TextStyle(color: kGreyText, fontSize: 12.5),
         ),
-        trailing: const Icon(Icons.chevron_right, color: kGreyText),
+        trailing: trailingBadge != null
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade700,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  trailingBadge!,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              )
+            : const Icon(Icons.chevron_right, color: kGreyText),
       ),
     );
   }

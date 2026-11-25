@@ -117,14 +117,15 @@ class BiquoteStreamWeb {
             if (sym != null) {
               _tickCounts[sym] = (_tickCounts[sym] ?? 0) + 1;
               _lastTickAt[sym] = DateTime.now();
-              final total =
-                  _tickCounts.values.fold<int>(0, (a, b) => a + b);
+              final total = _tickCounts.values.fold<int>(0, (a, b) => a + b);
               if (total <= 6 || total % 50 == 0) {
-                final parts = _tickCounts.entries.map((e) {
-                  final last = _lastTickAt[e.key]!;
-                  final hm = last.toIso8601String().substring(11, 19);
-                  return '${e.key}=#${e.value}(last $hm)';
-                }).join(', ');
+                final parts = _tickCounts.entries
+                    .map((e) {
+                      final last = _lastTickAt[e.key]!;
+                      final hm = last.toIso8601String().substring(11, 19);
+                      return '${e.key}=#${e.value}(last $hm)';
+                    })
+                    .join(', ');
                 debugPrint('BiquoteStreamWeb ticks ($total): $parts');
               }
             }
@@ -139,21 +140,27 @@ class BiquoteStreamWeb {
       conn.on('ReceiveTick', onTick);
 
       // گزارش وضعیت اتصال و اشتراک مجدد پس از reconnect
-      conn.onreconnected(((JSAny? _) {
-        _isConnected = true;
-        debugPrint('BiquoteStreamWeb: reconnected');
-        _resubscribeAllAfterConnect();
-      }).toJS);
-      conn.onreconnecting(((JSAny? _) {
-        _isConnected = false;
-        debugPrint('BiquoteStreamWeb: reconnecting');
-      }).toJS);
-      conn.onclose(((JSAny? _) {
-        _isConnected = false;
-        _connection = null;
-        _subscribed.clear();
-        debugPrint('BiquoteStreamWeb: connection closed');
-      }).toJS);
+      conn.onreconnected(
+        ((JSAny? _) {
+          _isConnected = true;
+          debugPrint('BiquoteStreamWeb: reconnected');
+          _resubscribeAllAfterConnect();
+        }).toJS,
+      );
+      conn.onreconnecting(
+        ((JSAny? _) {
+          _isConnected = false;
+          debugPrint('BiquoteStreamWeb: reconnecting');
+        }).toJS,
+      );
+      conn.onclose(
+        ((JSAny? _) {
+          _isConnected = false;
+          _connection = null;
+          _subscribed.clear();
+          debugPrint('BiquoteStreamWeb: connection closed');
+        }).toJS,
+      );
 
       await conn.start().toDart;
       _isConnected = true;

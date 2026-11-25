@@ -15,8 +15,8 @@ void showTopToast(
   final color = ok
       ? const Color(0xFF26A69A)
       : info
-          ? const Color(0xFFFFB74D)
-          : const Color(0xFFEF5350);
+      ? const Color(0xFFFFB74D)
+      : const Color(0xFFEF5350);
 
   late final OverlayEntry entry;
   entry = OverlayEntry(
@@ -26,8 +26,8 @@ void showTopToast(
       icon: ok
           ? Icons.check_circle_outline
           : info
-              ? Icons.warning_amber_rounded
-              : Icons.error_outline,
+          ? Icons.warning_amber_rounded
+          : Icons.error_outline,
     ),
   );
   overlay.insert(entry);
@@ -64,10 +64,14 @@ class _TopToastState extends State<_TopToast>
       vsync: this,
       duration: const Duration(milliseconds: 280),
     );
-    _slide = Tween<double>(begin: -1.2, end: 0)
-        .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutBack));
-    _fade = Tween<double>(begin: 0, end: 1)
-        .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeIn));
+    _slide = Tween<double>(
+      begin: -1.2,
+      end: 0,
+    ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutBack));
+    _fade = Tween<double>(
+      begin: 0,
+      end: 1,
+    ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeIn));
     _ctrl.forward();
   }
 

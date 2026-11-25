@@ -26,7 +26,9 @@ void main() {
     );
   });
 
-  testWidgets('App builds and shows bottom navigation', (WidgetTester tester) async {
+  testWidgets('App builds and shows bottom navigation', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(const MyApp());
     await tester.pump();
 
