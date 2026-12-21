@@ -275,7 +275,12 @@ class RunflareClient {
           try {
             final identity = await _request('GET', '/auth/me');
             final userJson = (identity['user'] as Map).cast<String, dynamic>();
-            _session = saved.copyWith(user: RunflareUser.fromJson(userJson));
+            // _request may have refreshed the access/refresh token after a
+            // 401. Preserve that newer session while updating the identity.
+            final activeSession = _session ?? saved;
+            _session = activeSession.copyWith(
+              user: RunflareUser.fromJson(userJson),
+            );
             await _persistSession();
           } on RunflareApiException catch (e) {
             if (e.statusCode == 401) {
