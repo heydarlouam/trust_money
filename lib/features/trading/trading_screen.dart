@@ -128,9 +128,9 @@ class _TradingScreenState extends State<TradingScreen> {
       for (final row in res as List) {
         final map = row as Map;
         final sym = map['symbol'] as String?;
-        final minSize = (map['min_size'] as num?)?.toDouble();
-        final maxSize = (map['max_size'] as num?)?.toDouble();
-        final stepSize = (map['step_size'] as num?)?.toDouble();
+        final minSize = parseApiDouble(map['min_size']);
+        final maxSize = parseApiDouble(map['max_size']);
+        final stepSize = parseApiDouble(map['step_size']);
         if (sym != null &&
             minSize != null &&
             maxSize != null &&
@@ -197,7 +197,7 @@ class _TradingScreenState extends State<TradingScreen> {
           .single();
       if (mounted) {
         setState(() {
-          _balance = (data['balance'] as num?)?.toDouble();
+          _balance = parseApiDouble(data['balance']);
           _liquidated = data['liquidated'] == true;
         });
       }
@@ -225,7 +225,7 @@ class _TradingScreenState extends State<TradingScreen> {
             if (!mounted) return;
             setState(() {
               final row = payload.newRecord;
-              final bal = (row['balance'] as num?)?.toDouble();
+              final bal = parseApiDouble(row['balance']);
               if (bal != null) _balance = bal;
               _liquidated = row['liquidated'] == true || _liquidated;
             });
@@ -575,9 +575,9 @@ class _TradingScreenState extends State<TradingScreen> {
     }
 
     final mid =
-        (tick['mid'] as num?)?.toDouble() ??
-        (((tick['bid'] as num?)?.toDouble() ?? 0) +
-                ((tick['ask'] as num?)?.toDouble() ?? 0)) /
+        parseApiDouble(tick['mid']) ??
+        ((parseApiDouble(tick['bid']) ?? 0) +
+                (parseApiDouble(tick['ask']) ?? 0)) /
             2;
     if (mid <= 0) return;
 
