@@ -254,7 +254,7 @@ class RunflareClient {
       'Accept': 'application/json',
       if (body != null) 'Content-Type': 'application/json',
       if (authenticated && _session != null)
-        'Authorization': 'Bearer \${_session!.accessToken}',
+        'Authorization': 'Bearer ${_session!.accessToken}',
       if (idempotencyKey != null && idempotencyKey.isNotEmpty)
         'Idempotency-Key': idempotencyKey,
     };
@@ -267,7 +267,7 @@ class RunflareClient {
     } on TimeoutException {
       throw const PostgrestException('The API request timed out.');
     } on http.ClientException catch (e) {
-      throw PostgrestException('Could not connect to Runflare API: \${e.message}');
+      throw PostgrestException('Could not connect to Runflare API: ${e.message}');
     }
 
     if (response.statusCode == 401 &&
@@ -298,7 +298,7 @@ class RunflareClient {
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final detail = decoded is Map ? decoded['detail'] : null;
-      final message = detail?.toString() ?? 'HTTP \${response.statusCode}';
+      final message = detail?.toString() ?? 'HTTP ${response.statusCode}';
       throw PostgrestException(
         message,
         statusCode: response.statusCode,
@@ -645,7 +645,7 @@ class RunflareClient {
         break;
     }
     throw PostgrestException(
-      'Unsupported data operation: \${query.action.name} on \${query.table}',
+      'Unsupported data operation: ${query.action.name} on ${query.table}',
     );
   }
 
