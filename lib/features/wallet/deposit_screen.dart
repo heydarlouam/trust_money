@@ -52,7 +52,7 @@ class _DepositScreenState extends State<DepositScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = friendlySupabaseError(e, fallback: 'Failed to load wallets');
+        _error = friendlyApiError(e, fallback: 'Failed to load wallets');
         _loading = false;
       });
     }
@@ -134,7 +134,7 @@ class _DepositScreenState extends State<DepositScreen> {
       if (mounted) {
         showTopToast(
           context,
-          friendlySupabaseError(
+          friendlyApiError(
             e,
             fallback: 'Failed to submit deposit request',
           ),
