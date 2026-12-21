@@ -198,7 +198,7 @@ class TicketModel {
 }
 
 // ============================================================
-// Data access (Supabase)
+// Data access (Runflare HTTP API)
 // ============================================================
 
 Future<List<WalletModel>> fetchActiveWallets() async {
@@ -273,37 +273,23 @@ Future<List<TicketModel>> fetchTickets() async {
   ];
 }
 
-/// Creates a ticket (status/priority/user_email set by trigger) and then the
-/// user's first message. If the first message fails, the ticket is rolled
-/// back best-effort and the error is rethrown so the UI never shows an
-/// incomplete ticket as a complete one.
+/// Creates a ticket and its first message atomically on the Runflare API.
 Future<String> createTicket({
   required String subject,
   required String category,
   required String message,
 }) async {
-  final user = supabase.auth.currentUser;
-  if (user == null) throw StateError('Not signed in');
+  if (supabase.auth.currentUser == null) throw StateError('Not signed in');
   final res = await supabase
       .from('tickets')
-      .insert({'user_id': user.id, 'subject': subject, 'category': category})
+      .insert({
+        'subject': subject,
+        'category': category,
+        'message': message,
+      })
       .select('id')
       .single();
-  final ticketId = res['id'] as String;
-  try {
-    await supabase.from('ticket_messages').insert({
-      'ticket_id': ticketId,
-      'message': message,
-    });
-  } catch (_) {
-    try {
-      await supabase.from('tickets').delete().eq('id', ticketId);
-    } catch (_) {
-      // Delete may be blocked by RLS; the error below is still surfaced.
-    }
-    rethrow;
-  }
-  return ticketId;
+  return res['id'] as String;
 }
 
 Future<List<TicketMessageModel>> fetchTicketMessages(String ticketId) async {
