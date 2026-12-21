@@ -111,12 +111,12 @@ class _PositionsScreenState extends State<PositionsScreen> {
     _ordersChannel?.unsubscribe();
     _ordersChannel = runflare
         .channel('public:orders:${user.id}')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
+        .onTableChanges(
+          event: RealtimeEvent.all,
           schema: 'public',
           table: 'orders',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
+          filter: RealtimeFilter(
+            type: RealtimeFilterType.eq,
             column: 'user_id',
             value: user.id,
           ),
