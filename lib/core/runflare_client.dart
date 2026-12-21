@@ -397,6 +397,7 @@ class RunflareClient {
 
   Future<void> _clearSession() async {
     _session = null;
+    _realtimeLastSequence = 0;
     _stopRealtimeConnection();
     await _storage.delete(key: _sessionKey);
   }
@@ -404,7 +405,13 @@ class RunflareClient {
   Future<void> _setSession(Session? value, AuthChangeEvent event) async {
     final hadSession = _session != null;
     _session = value;
-    if (value == null) _stopRealtimeConnection();
+    if (value == null) {
+      _realtimeLastSequence = 0;
+      _stopRealtimeConnection();
+    } else if (!hadSession) {
+      // Event sequence numbers are scoped to an account.
+      _realtimeLastSequence = 0;
+    }
     await _persistSession();
     auth.emit(event);
     if (!hadSession && value != null) _ensureRealtimeConnection();
