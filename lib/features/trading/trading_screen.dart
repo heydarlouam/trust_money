@@ -74,6 +74,7 @@ class _TradingScreenState extends State<TradingScreen> {
   // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
   RealtimeChannel? _profileChannel;
   RealtimeChannel? _ordersRealtimeChannel;
+  Timer? _ordersRefreshTimer;
   StreamSubscription<AuthState>? _authSub;
   bool _hasAuthedLoads = false;
 
@@ -102,6 +103,7 @@ class _TradingScreenState extends State<TradingScreen> {
     selection.addListener(_onAssetChanged);
     _connectStream();
     _startAuthedLoads();
+    _startOrdersRefresh();
     _load();
     if (runflare.auth.currentSession != null) {
       _loadOrdersForChart().then((_) {
@@ -654,6 +656,17 @@ class _TradingScreenState extends State<TradingScreen> {
     if (_hoveredTime == null && mounted) setState(() {});
   }
 
+  /// Keep chart trade markers in sync when a position is closed from another tab.
+  /// This is a client-side refresh only; it does not change the API or backend.
+  void _startOrdersRefresh() {
+    _ordersRefreshTimer?.cancel();
+    _ordersRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (!mounted || runflare.auth.currentSession == null || _loading) return;
+      await _loadOrdersForChart();
+      if (mounted) _renderOrdersOnChart();
+    });
+  }
+
   /// بارگذاری سفارش‌های کاربر برای نمایش روی چارت
   Future<void> _loadOrdersForChart() async {
     if (runflare.auth.currentSession == null) return;
@@ -872,10 +885,11 @@ class _TradingScreenState extends State<TradingScreen> {
     }
 
     _tradeHistoryOverlay ??= TradeHistoryOverlay();
-    _tradeHistoryOverlay!.setSegments(segments);
+    // Attach first so setSegments() requests a repaint through the chart host.
     if (!_tradeHistoryOverlay!.isAttached) {
       _main.attachPrimitive(_tradeHistoryOverlay!);
     }
+    _tradeHistoryOverlay!.setSegments(segments);
   }
 
   void _disposeChartTradeOverlays() {
@@ -1032,6 +1046,8 @@ class _TradingScreenState extends State<TradingScreen> {
     selection.removeListener(_onAssetChanged);
     _tickSub?.cancel();
     _authSub?.cancel();
+    _ordersRefreshTimer?.cancel();
+    _ordersRefreshTimer = null;
     final profileChannel = _profileChannel;
     final ordersChannel = _ordersRealtimeChannel;
     _profileChannel = null;
