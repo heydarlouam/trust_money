@@ -94,7 +94,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       for (final row in res as List) {
         final map = row as Map;
         final sym = map['symbol'] as String?;
-        final cs = (map['contract_size'] as num?)?.toDouble();
+        final cs = parseApiDouble(map['contract_size']);
         if (sym != null && cs != null && cs > 0) sizes[sym] = cs;
       }
       setState(() => _contractSizes.addAll(sizes));
@@ -276,9 +276,9 @@ class _PositionsScreenState extends State<PositionsScreen> {
           _marketStates[symbol] = 'closed';
         }
         final mid =
-            (tick['mid'] as num?)?.toDouble() ??
-            (((tick['bid'] as num?)?.toDouble() ?? 0) +
-                    ((tick['ask'] as num?)?.toDouble() ?? 0)) /
+            parseApiDouble(tick['mid']) ??
+            ((parseApiDouble(tick['bid']) ?? 0) +
+                    (parseApiDouble(tick['ask']) ?? 0)) /
                 2;
         if (mid > 0) {
           _lastTickAt[symbol] = DateTime.now();
@@ -888,11 +888,11 @@ class _PositionsScreenState extends State<PositionsScreen> {
   @override
   Widget build(BuildContext context) {
     final s = _summary;
-    final balance = (s?['balance'] as num?)?.toDouble();
-    final equity = (s?['equity'] as num?)?.toDouble();
-    final used = (s?['used_margin'] as num?)?.toDouble();
-    final free = (s?['free_margin'] as num?)?.toDouble();
-    final level = (s?['margin_level'] as num?)?.toDouble();
+    final balance = parseApiDouble(s?['balance']);
+    final equity = parseApiDouble(s?['equity']);
+    final used = parseApiDouble(s?['used_margin']);
+    final free = parseApiDouble(s?['free_margin']);
+    final level = parseApiDouble(s?['margin_level']);
     final openOrders = _myOrders.where((o) => o.status == 'open').toList();
     final pendingOrders = _myOrders
         .where((o) => o.status == 'pending')
