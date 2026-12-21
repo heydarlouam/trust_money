@@ -25,6 +25,7 @@ class BiquoteStreamService {
   /// نمادهایی که در جلسه فعلی اتصال واقعاً روی سیم Subscribe شده‌اند.
   final Set<String> _subscribed = {};
   bool _isConnected = false;
+  Future<void>? _connecting;
   final BiquoteStreamWeb _webStream = BiquoteStreamWeb();
 
   /// Stream of tick data. Each event is a map with at least:
@@ -46,15 +47,32 @@ class BiquoteStreamService {
   bool get isConnected => kIsWeb ? _webStream.isConnected : _isConnected;
 
   Future<void> connect() async {
+    final pending = _connecting;
+    if (pending != null) return pending;
     if (kIsWeb) {
-      await _webStream.connect();
+      final future = _webStream.connect();
+      _connecting = future;
+      try {
+        await future;
+      } finally {
+        if (identical(_connecting, future)) _connecting = null;
+      }
       return;
     }
     if (_isConnected) return;
-    if (_connection != null) {
-      return; // در حال reconnect خودکار؛ اتصال جدید نساز.
-    }
+    if (_connection != null) return; // reconnect خودکار در جریان است.
 
+    final future = _connectNative();
+    _connecting = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_connecting, future)) _connecting = null;
+    }
+  }
+
+  Future<void> _connectNative() async {
+    if (_isConnected || _connection != null) return;
     _connection = HubConnectionBuilder()
         .withUrl('https://biquote.io/hubs/tick')
         .withAutomaticReconnect()
@@ -155,10 +173,19 @@ class BiquoteStreamService {
     } catch (_) {}
   }
 
+  /// App-scoped singleton: do not call from an individual screen's dispose.
   Future<void> dispose() async {
-    await _connection?.stop();
+    final connection = _connection;
+    _connection = null;
     _isConnected = false;
-    if (!_tickController.isClosed) {
+    _subscribed.clear();
+    _desired.clear();
+    if (connection != null) {
+      try {
+        await connection.stop();
+      } catch (_) {}
+    }
+    if (!kIsWeb && !_tickController.isClosed) {
       await _tickController.close();
     }
   }
