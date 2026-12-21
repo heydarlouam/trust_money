@@ -852,28 +852,28 @@ class _TradingScreenState extends State<TradingScreen> {
     final segments = <TradeHistorySegment>[];
     for (final o in symbolOrders) {
       final entryPrice = o.entryPrice;
-      final createdAt = o.createdAt;
-      if (entryPrice == null || createdAt == null) {
+      // برای closed فقط زمان اجرای واقعی ورود معتبر است؛ created_at ممکن است
+      // زمان ثبت سفارش pending باشد. برای open، fallback حفظ می‌شود.
+      final isOpen = o.status == 'open';
+      final openedAt = o.openedAt ?? (isOpen ? o.createdAt : null);
+      if (entryPrice == null || openedAt == null) {
         debugPrint(
           '[TRADE_HISTORY][SKIP] id=${o.id} reason=missing_entry '
-          'entryPrice=$entryPrice createdAt=$createdAt',
+          'entryPrice=$entryPrice openedAt=$openedAt status=${o.status}',
         );
         continue;
       }
 
-      final entryTimestamp = createdAt.toUtc().millisecondsSinceEpoch ~/ 1000;
+      final entryTimestamp = openedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
       final isBuy = o.side == 'buy';
-      final isOpen = o.status == 'open';
       final exitPrice = o.exitPrice;
       final closedAt = o.closedAt;
       final exitTimestamp =
           closedAt == null ? null : closedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
 
-      // A position can be opened between candle updates, so its timestamp
-      // may be slightly newer than the last loaded bar. Keep its marker on
-      // the nearest visible edge instead of silently hiding the position.
       // Closed trades are drawn only when their lifetime intersects the
-      // currently loaded candle window.
+      // currently loaded candle window. Open positions may sit beyond the
+      // latest candle while the feed is between candle updates.
       if (!isOpen && (exitPrice == null || exitTimestamp == null)) {
         debugPrint(
           '[TRADE_HISTORY][SKIP] id=${o.id} reason=missing_exit '
@@ -891,19 +891,14 @@ class _TradingScreenState extends State<TradingScreen> {
         );
         continue;
       }
-      final entryTime = _nearestBarTime(
-        entryTimestamp.clamp(chartFirstTime, chartLastTime).toInt(),
-        chartFirstTime,
-        chartLastTime,
-      );
-      if (entryTime == null) continue;
+      final entryTime = _nearestBarTime(entryTimestamp, chartFirstTime, chartLastTime);
+      if (entryTime == null) {
+        debugPrint('[TRADE_HISTORY][OUT_OF_RANGE] id=${o.id} role=entry entryTs=$entryTimestamp');
+        continue;
+      }
 
       if (!isOpen && exitPrice != null && exitTimestamp != null) {
-        final exitTime = _nearestBarTime(
-          exitTimestamp.clamp(chartFirstTime, chartLastTime).toInt(),
-          chartFirstTime,
-          chartLastTime,
-        );
+        final exitTime = _nearestBarTime(exitTimestamp, chartFirstTime, chartLastTime);
         if (exitTime != null) {
           segments.add(
             TradeHistorySegment(
@@ -955,12 +950,8 @@ class _TradingScreenState extends State<TradingScreen> {
   /// نزدیک‌ترین زمان کندل به timestamp داده‌شده
   int? _nearestBarTime(int ts, int firstTime, int lastTime) {
     if (_bars.isEmpty) return null;
-    if (ts < firstTime || ts > lastTime) {
-      // بیرون از بازه کندل‌ها — نزدیک‌ترین سر
-      return ts < firstTime
-          ? _bars.first.time.toInt()
-          : _bars.last.time.toInt();
-    }
+    // Never relocate a historical event onto an unrelated edge candle.
+    if (ts < firstTime || ts > lastTime) return null;
     // نزدیک‌ترین کندل
     int closest = _bars.first.time.toInt();
     int minDiff = (closest - ts).abs();
