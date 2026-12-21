@@ -1189,10 +1189,17 @@ class RunflareRealtimeChannel {
   }
 
   Future<void> _poll({bool initial = false}) async {
-    if (_polling || _subscriptions.isEmpty) return;
+    // All compatibility realtime subscriptions represent authenticated user
+    // data. Do not keep issuing protected REST requests after sign-out.
+    if (_polling ||
+        _subscriptions.isEmpty ||
+        _client.auth.currentSession == null) {
+      return;
+    }
     _polling = true;
     try {
       for (final subscription in _subscriptions) {
+        if (_client.auth.currentSession == null) break;
         final rows = await _client._snapshot(
           subscription.table,
           subscription.filter,
