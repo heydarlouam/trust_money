@@ -793,7 +793,7 @@ class RunflareClient {
         'commission': item['commission'] ?? 0,
         'leverage': 300,
         'margin': 0,
-        'created_at': item['closeTime'],
+        'created_at': item['openTime'],
         'closed_at': item['closeTime'],
       };
 
