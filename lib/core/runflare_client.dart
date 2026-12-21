@@ -21,8 +21,8 @@ class AuthException implements Exception {
   String toString() => message;
 }
 
-class PostgrestException implements Exception {
-  const PostgrestException(
+class RunflareApiException implements Exception {
+  const RunflareApiException(
     this.message, {
     this.code,
     this.details,
@@ -150,23 +150,23 @@ class AuthResponse {
   final RunflareUser? user;
 }
 
-enum PostgresChangeEvent { all, insert, update, delete }
+enum RealtimeEvent { all, insert, update, delete }
 
-enum PostgresChangeFilterType { eq }
+enum RealtimeFilterType { eq }
 
-class PostgresChangeFilter {
-  const PostgresChangeFilter({
+class RealtimeFilter {
+  const RealtimeFilter({
     required this.type,
     required this.column,
     required this.value,
   });
-  final PostgresChangeFilterType type;
+  final RealtimeFilterType type;
   final String column;
   final dynamic value;
 }
 
-class PostgresChangePayload {
-  const PostgresChangePayload({
+class RealtimePayload {
+  const RealtimePayload({
     required this.newRecord,
     required this.oldRecord,
   });
@@ -174,7 +174,7 @@ class PostgresChangePayload {
   final Map<String, dynamic> oldRecord;
 }
 
-typedef PostgresChangeCallback = void Function(PostgresChangePayload payload);
+typedef RealtimeCallback = void Function(RealtimePayload payload);
 
 class RunflareClient {
   RunflareClient._() {
@@ -209,7 +209,7 @@ class RunflareClient {
             final userJson = (identity['user'] as Map).cast<String, dynamic>();
             _session = saved.copyWith(user: RunflareUser.fromJson(userJson));
             await _persistSession();
-          } on PostgrestException catch (e) {
+          } on RunflareApiException catch (e) {
             if (e.statusCode == 401) {
               await auth.refreshSession();
             } else if (e.statusCode != null && e.statusCode! < 500) {
@@ -270,9 +270,9 @@ class RunflareClient {
       final streamed = await _http.send(request).timeout(const Duration(seconds: 25));
       response = await http.Response.fromStream(streamed);
     } on TimeoutException {
-      throw const PostgrestException('The API request timed out.');
+      throw const RunflareApiException('The API request timed out.');
     } on http.ClientException catch (e) {
-      throw PostgrestException('Could not connect to Runflare API: ${e.message}');
+      throw RunflareApiException('Could not connect to Runflare API: ${e.message}');
     }
 
     if (response.statusCode == 401 &&
@@ -304,7 +304,7 @@ class RunflareClient {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final detail = decoded is Map ? decoded['detail'] : null;
       final message = detail?.toString() ?? 'HTTP ${response.statusCode}';
-      throw PostgrestException(
+      throw RunflareApiException(
         message,
         statusCode: response.statusCode,
         code: response.statusCode.toString(),
@@ -389,8 +389,8 @@ class RunflareClient {
               (result['order'] as Map).cast<String, dynamic>(),
             );
           }
-          throw const PostgrestException('The trading engine returned no order.');
-        } on PostgrestException catch (e) {
+          throw const RunflareApiException('The trading engine returned no order.');
+        } on RunflareApiException catch (e) {
           final reason = _rejectReason(e.message);
           if (reason != null) {
             return {'status': 'rejected', 'reject_reason': reason};
@@ -434,7 +434,7 @@ class RunflareClient {
         return _request('POST', '/tickets/$ticketId/messages/read', body: const {});
 
       default:
-        throw PostgrestException('Unsupported RPC: $function');
+        throw RunflareApiException('Unsupported RPC: $function');
     }
   }
 
@@ -649,7 +649,7 @@ class RunflareClient {
         }
         break;
     }
-    throw PostgrestException(
+    throw RunflareApiException(
       'Unsupported data operation: ${query.action.name} on ${query.table}',
     );
   }
@@ -658,7 +658,7 @@ class RunflareClient {
     if (values.containsKey('full_name')) {
       return {'full_name': values['full_name']};
     }
-    throw const PostgrestException('Unsupported profile fields.');
+    throw const RunflareApiException('Unsupported profile fields.');
   }
 
   Future<void> _insertTransaction(Map<String, dynamic> values) async {
@@ -673,7 +673,7 @@ class RunflareClient {
       (w) =>
           w['currency']?.toString().toUpperCase() == currency &&
           w['network']?.toString() == network,
-      orElse: () => throw const PostgrestException(
+      orElse: () => throw const RunflareApiException(
         'No active wallet matches the selected currency and network.',
       ),
     );
@@ -791,16 +791,16 @@ class RunflareClient {
   Map<String, dynamic> _mapOf(dynamic value) {
     if (value is Map<String, dynamic>) return value;
     if (value is Map) return value.cast<String, dynamic>();
-    throw const PostgrestException('The API returned an invalid object.');
+    throw const RunflareApiException('The API returned an invalid object.');
   }
 
   dynamic _single(List<Map<String, dynamic>> rows) {
-    if (rows.isEmpty) throw const PostgrestException('No rows returned.');
-    if (rows.length > 1) throw const PostgrestException('Multiple rows returned.');
+    if (rows.isEmpty) throw const RunflareApiException('No rows returned.');
+    if (rows.length > 1) throw const RunflareApiException('Multiple rows returned.');
     return rows.single;
   }
 
-  Future<List<Map<String, dynamic>>> _snapshot(String table, PostgresChangeFilter? filter) async {
+  Future<List<Map<String, dynamic>>> _snapshot(String table, RealtimeFilter? filter) async {
     switch (table) {
       case 'orders':
         var rows = await _loadOrders();
@@ -866,7 +866,7 @@ class RunflareAuth {
       final session = Session.fromJson(_client._mapOf(data));
       await _client._setSession(session, AuthChangeEvent.signedIn);
       return AuthResponse(session: session, user: session.user);
-    } on PostgrestException catch (e) {
+    } on RunflareApiException catch (e) {
       throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
     }
   }
@@ -890,7 +890,7 @@ class RunflareAuth {
       final session = Session.fromJson(_client._mapOf(dataResponse));
       await _client._setSession(session, AuthChangeEvent.signedIn);
       return AuthResponse(session: session, user: session.user);
-    } on PostgrestException catch (e) {
+    } on RunflareApiException catch (e) {
       throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
     }
   }
@@ -915,7 +915,7 @@ class RunflareAuth {
         emitEvent ? AuthChangeEvent.tokenRefreshed : AuthChangeEvent.initialSession,
       );
       return AuthResponse(session: session, user: session.user);
-    } on PostgrestException {
+    } on RunflareApiException {
       await _client._clearSession();
       if (emitEvent) emit(AuthChangeEvent.signedOut);
       return null;
@@ -959,7 +959,7 @@ class RunflareAuth {
       final updated = current.copyWith(user: updatedUser);
       await _client._setSession(updated, AuthChangeEvent.userUpdated);
       return AuthResponse(session: updated, user: updatedUser);
-    } on PostgrestException catch (e) {
+    } on RunflareApiException catch (e) {
       throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
     }
   }
@@ -1102,12 +1102,12 @@ class RunflareRealtimeChannel {
   bool _polling = false;
   bool _started = false;
 
-  RunflareRealtimeChannel onPostgresChanges({
-    required PostgresChangeEvent event,
+  RunflareRealtimeChannel onTableChanges({
+    required RealtimeEvent event,
     required String schema,
     required String table,
-    PostgresChangeFilter? filter,
-    required PostgresChangeCallback callback,
+    RealtimeFilter? filter,
+    required RealtimeCallback callback,
   }) {
     _subscriptions.add(
       _RealtimeSubscription(
@@ -1152,20 +1152,20 @@ class RunflareRealtimeChannel {
         for (final entry in current.entries) {
           final previous = subscription.snapshot[entry.key];
           if (previous == null) {
-            if (subscription.event == PostgresChangeEvent.all ||
-                subscription.event == PostgresChangeEvent.insert) {
+            if (subscription.event == RealtimeEvent.all ||
+                subscription.event == RealtimeEvent.insert) {
               subscription.callback(
-                PostgresChangePayload(
+                RealtimePayload(
                   newRecord: entry.value,
                   oldRecord: const {},
                 ),
               );
             }
           } else if (!_sameRecord(previous, entry.value)) {
-            if (subscription.event == PostgresChangeEvent.all ||
-                subscription.event == PostgresChangeEvent.update) {
+            if (subscription.event == RealtimeEvent.all ||
+                subscription.event == RealtimeEvent.update) {
               subscription.callback(
-                PostgresChangePayload(
+                RealtimePayload(
                   newRecord: entry.value,
                   oldRecord: previous,
                 ),
@@ -1175,10 +1175,10 @@ class RunflareRealtimeChannel {
         }
         for (final entry in subscription.snapshot.entries) {
           if (!current.containsKey(entry.key) &&
-              (subscription.event == PostgresChangeEvent.all ||
-                  subscription.event == PostgresChangeEvent.delete)) {
+              (subscription.event == RealtimeEvent.all ||
+                  subscription.event == RealtimeEvent.delete)) {
             subscription.callback(
-              PostgresChangePayload(
+              RealtimePayload(
                 newRecord: const {},
                 oldRecord: entry.value,
               ),
@@ -1209,4 +1209,4 @@ typedef RealtimeChannel = RunflareRealtimeChannel;
 
 /// Backwards-compatible name used by the existing data layer. Every operation
 /// is sent to the Runflare HTTP API; this is not a Supabase client.
-final RunflareClient supabase = RunflareClient.instance;
+final RunflareClient runflare = RunflareClient.instance;
