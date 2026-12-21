@@ -70,11 +70,11 @@ String fmtDateOnly(dynamic v) {
 }
 
 /// Converts Runflare API errors into understandable user-facing messages.
-String friendlySupabaseError(
+String friendlyApiError(
   Object e, {
   String fallback = 'Something went wrong',
 }) {
-  if (e is PostgrestException && e.message.isNotEmpty) return e.message;
+  if (e is RunflareApiException && e.message.isNotEmpty) return e.message;
   final s = e.toString().toLowerCase();
   if (s.contains('jwt expired') ||
       s.contains('not authenticated') ||
