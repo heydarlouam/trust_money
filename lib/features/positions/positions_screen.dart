@@ -26,7 +26,6 @@ class _PositionsScreenState extends State<PositionsScreen> {
   final Map<String, DateTime> _lastTickAt = {};
   // اندازه قرارداد (contract_size) هر نماد از جدول instruments — برای محاسبه PnL
   final Map<String, double> _contractSizes = {};
-  DateTime? _lastFetch;
   Timer? _timer;
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
