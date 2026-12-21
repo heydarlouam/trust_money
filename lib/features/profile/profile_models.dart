@@ -236,8 +236,7 @@ Future<List<TransactionModel>> fetchTransactions() async {
 Future<void> insertTransaction({
   required String type,
   required double amount,
-  required String currency,
-  required String network,
+  required String walletId,
   String? destinationAddress,
 }) async {
   final user = runflare.auth.currentUser;
@@ -246,11 +245,9 @@ Future<void> insertTransaction({
     'user_id': user.id,
     'type': type,
     'amount': amount,
-    'currency': currency,
-    'network': network,
+    'wallet_id': walletId,
     'status': 'pending',
-    // user_email / balance_at_request / deposit_wallet_address are managed by
-    // a database trigger — never sent from the client.
+    // User and wallet metadata are resolved by the API from the selected wallet.
     if (destinationAddress != null && destinationAddress.isNotEmpty)
       'destination_address': destinationAddress,
   };
