@@ -161,7 +161,7 @@ class _TradingScreenState extends State<TradingScreen> {
         }
       }
     } catch (e) {
-      debugPrint('_loadInstrumentSpecsFromSupabase failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
     }
   }
 
@@ -575,7 +575,7 @@ class _TradingScreenState extends State<TradingScreen> {
       _subscribedSymbol = sym;
       await _stream.subscribe([sym]);
     } catch (e) {
-      debugPrint('WebSocket connect failed: $e');
+      // Market stream diagnostics are intentionally quiet during API testing.
     }
   }
 
@@ -630,7 +630,7 @@ class _TradingScreenState extends State<TradingScreen> {
         _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
       });
     } catch (e) {
-      debugPrint('_loadOrdersForChart failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
     }
   }
 
