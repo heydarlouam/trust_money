@@ -78,7 +78,7 @@ class TransactionModel {
       id: (json['id'] as String?) ?? '',
       userId: (json['user_id'] as String?) ?? '',
       type: (json['type'] as String?) ?? '',
-      amount: (json['amount'] as num?)?.toDouble(),
+      amount: _parseNullableDouble(json['amount']),
       currency: (json['currency'] as String?) ?? '',
       network: (json['network'] as String?) ?? '',
       status: (json['status'] as String?) ?? 'pending',
@@ -89,7 +89,7 @@ class TransactionModel {
       adminNote: json['admin_note'] as String?,
       createdAt: parseDate(json['created_at']),
       updatedAt: parseDate(json['updated_at']),
-      balanceAtRequest: (json['balance_at_request'] as num?)?.toDouble(),
+      balanceAtRequest: _parseNullableDouble(json['balance_at_request']),
     );
   }
 }
@@ -195,6 +195,12 @@ class TicketModel {
       lastMessageAt: last?.createdAt,
     );
   }
+}
+
+double? _parseNullableDouble(dynamic value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value.trim());
+  return null;
 }
 
 // ============================================================
