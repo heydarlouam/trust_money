@@ -8,7 +8,6 @@ import 'package:swm_chart/swm_chart.dart';
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/helpers.dart';
 import 'package:trust_money/core/text_formatters.dart';
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/core/theme.dart';
 import 'package:trust_money/features/trading/biquote_stream.dart';
 import 'package:trust_money/features/trading/instrument_utils.dart';
@@ -92,7 +91,7 @@ class _TradingScreenState extends State<TradingScreen> {
     _connectStream();
     _startAuthedLoads();
     _load();
-    if (supabase.auth.currentSession != null) {
+    if (runflare.auth.currentSession != null) {
       _loadOrdersForChart().then((_) {
         if (mounted) _renderOrdersOnChart();
       });
@@ -119,10 +118,10 @@ class _TradingScreenState extends State<TradingScreen> {
   ///   اعتبارسنجی می‌شود و اگر معتبر نبود به min_size همان نماد برمی‌گردد.
   Future<void> _loadInstrumentSpecsFromSupabase() async {
     if (_instrumentSpecsLoaded) return;
-    if (supabase.auth.currentSession == null) return;
+    if (runflare.auth.currentSession == null) return;
     _instrumentSpecsLoaded = true;
     try {
-      final res = await supabase
+      final res = await runflare
           .from('instruments')
           .select('symbol, min_size, max_size, step_size');
       final specs = <String, InstrumentSpec>{};
@@ -169,9 +168,9 @@ class _TradingScreenState extends State<TradingScreen> {
   /// رویداد ورود می‌مانیم تا بلافاصله بعد از ورود اجرا شوند (و قبل از ورود
   /// هیچ درخواستی به Supabase ارسال نمی‌شود).
   void _startAuthedLoads() {
-    final signedIn = supabase.auth.currentSession != null;
+    final signedIn = runflare.auth.currentSession != null;
     _authSub?.cancel();
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+    _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       final hasSession = auth.session != null;
       if (hasSession && !signedIn && mounted) {
         _loadInstrumentSpecsFromSupabase();
@@ -188,10 +187,10 @@ class _TradingScreenState extends State<TradingScreen> {
   }
 
   Future<void> _loadBalance() async {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
-      final data = await supabase
+      final data = await runflare
           .from('profiles')
           .select('balance, liquidated')
           .eq('id', user.id)
@@ -208,10 +207,10 @@ class _TradingScreenState extends State<TradingScreen> {
   /// اشتراک realtime روی ردیف profile کاربر — هر تغییر balance/liquidated
   /// بلافاصله در UI منعکس می‌شود (جایگزین تکیه صرف به polling).
   void _setupProfileRealtime() {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     _profileChannel?.unsubscribe();
-    _profileChannel = supabase
+    _profileChannel = runflare
         .channel('profile-balance-${user.id}')
         .onPostgresChanges(
           event: PostgresChangeEvent.update,
@@ -249,7 +248,7 @@ class _TradingScreenState extends State<TradingScreen> {
 
   bool _canTrade(String symbol) {
     // بدون ورود به حساب، معامله مجاز نیست
-    if (supabase.auth.currentSession == null) return false;
+    if (runflare.auth.currentSession == null) return false;
     if (_marketStates[symbol] == 'closed') return false;
     // بدون tick زنده و تازه، قیمتی برای ارسال به RPC وجود ندارد.
     if (!_isFresh(symbol)) return false;
@@ -335,7 +334,7 @@ class _TradingScreenState extends State<TradingScreen> {
     try {
       dynamic res;
       try {
-        res = await supabase.rpc('place_order', params: params);
+        res = await runflare.rpc('place_order', params: params);
       } on PostgrestException catch (e) {
         // Market prices come from the Python engine; if none are ready yet,
         // wait briefly and retry once (idempotent via client_request_id).
@@ -346,7 +345,7 @@ class _TradingScreenState extends State<TradingScreen> {
           rethrow;
         }
         await Future.delayed(const Duration(milliseconds: 900));
-        res = await supabase.rpc('place_order', params: params);
+        res = await runflare.rpc('place_order', params: params);
       }
       // place_order returns the created order row; rejected rows carry the
       // reason in reject_reason instead of throwing an exception.
@@ -605,10 +604,10 @@ class _TradingScreenState extends State<TradingScreen> {
 
   /// بارگذاری سفارش‌های کاربر برای نمایش روی چارت
   Future<void> _loadOrdersForChart() async {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
-      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      final res = await runflare.rpc('get_orders', params: {'p_status': null});
       if (!mounted) return;
       setState(() {
         _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
