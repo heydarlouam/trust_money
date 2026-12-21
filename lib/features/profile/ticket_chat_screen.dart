@@ -101,12 +101,12 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
   void _setupRealtime() {
     try {
       final channel = runflare.channel('ticket_${widget.ticketId}');
-      channel.onPostgresChanges(
-        event: PostgresChangeEvent.insert,
+      channel.onTableChanges(
+        event: RealtimeEvent.insert,
         schema: 'public',
         table: 'ticket_messages',
-        filter: PostgresChangeFilter(
-          type: PostgresChangeFilterType.eq,
+        filter: RealtimeFilter(
+          type: RealtimeFilterType.eq,
           column: 'ticket_id',
           value: widget.ticketId,
         ),
@@ -126,12 +126,12 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
           _markIncomingRead();
         },
       );
-      channel.onPostgresChanges(
-        event: PostgresChangeEvent.update,
+      channel.onTableChanges(
+        event: RealtimeEvent.update,
         schema: 'public',
         table: 'ticket_messages',
-        filter: PostgresChangeFilter(
-          type: PostgresChangeFilterType.eq,
+        filter: RealtimeFilter(
+          type: RealtimeFilterType.eq,
           column: 'ticket_id',
           value: widget.ticketId,
         ),
