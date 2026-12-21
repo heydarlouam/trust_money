@@ -75,7 +75,7 @@ class _AuthPageState extends State<AuthPage> {
         return;
       }
     } catch (e) {
-      debugPrint('Rate limit RPC error: $e');
+      // Non-Runflare diagnostic logging disabled.
     }
 
     try {
