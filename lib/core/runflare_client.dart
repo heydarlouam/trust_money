@@ -1241,7 +1241,7 @@ class RunflareRealtimeChannel {
     _started = true;
     unawaited(_poll(initial: true));
     _timer = Timer.periodic(
-      const Duration(seconds: 2),
+      const Duration(seconds: 10),
       (_) => unawaited(_poll()),
     );
     return this;
