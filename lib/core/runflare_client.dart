@@ -797,8 +797,20 @@ class RunflareClient {
         'commission': item['commission'] ?? 0,
         'leverage': 300,
         'margin': 0,
-        'created_at': item['openTime'] ?? item['opened_at'] ?? item['open_time'],
-        'closed_at': item['closeTime'] ?? item['closed_at'] ?? item['close_time'],
+        // Keep the execution timestamps under the canonical model keys.
+        // created_at remains populated for existing history-window expansion logic.
+        'opened_at': item['openTime'] ??
+            item['open_time'] ??
+            item['opened_at'] ??
+            item['openedAt'],
+        'closed_at': item['closeTime'] ??
+            item['close_time'] ??
+            item['closed_at'] ??
+            item['closedAt'],
+        'created_at': item['openTime'] ??
+            item['open_time'] ??
+            item['opened_at'] ??
+            item['openedAt'],
       };
 
   Future<dynamic> _executeQuery(RunflareQueryBuilder query) async {
