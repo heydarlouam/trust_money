@@ -12,16 +12,9 @@ import 'package:trust_money/features/profile/profile_widgets.dart';
 import 'package:trust_money/features/profile/unread_controller.dart';
 
 class TicketChatScreen extends StatefulWidget {
-  const TicketChatScreen({
-    super.key,
-    required this.ticketId,
-    this.viewerRole = 'user',
-  });
+  const TicketChatScreen({super.key, required this.ticketId});
 
   final String ticketId;
-
-  /// 'user' when a regular user views the chat, 'admin' for the admin team.
-  final String viewerRole;
 
   @override
   State<TicketChatScreen> createState() => _TicketChatScreenState();
@@ -76,9 +69,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
     });
     try {
       // Fetch ticket metadata (status) via existing data layer.
-      final tickets = widget.viewerRole == 'admin'
-          ? await fetchAdminTickets()
-          : await fetchTickets();
+      final tickets = await fetchTickets();
       TicketModel? ticket;
       for (final t in tickets) {
         if (t.id == widget.ticketId) {
@@ -218,7 +209,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
   Future<void> _markIncomingRead() async {
     if (_markingRead) return;
     final unread = _messages.any(
-      (m) => m.senderRole != widget.viewerRole && m.readAt == null,
+      (m) => m.senderRole != 'user' && m.readAt == null,
     );
     if (!unread) return;
     _markingRead = true;
@@ -229,7 +220,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
       setState(() {
         for (var i = 0; i < _messages.length; i++) {
           final m = _messages[i];
-          if (m.senderRole != widget.viewerRole && m.readAt == null) {
+          if (m.senderRole != 'user' && m.readAt == null) {
             _messages[i] = m.copyWith(readAt: now);
           }
         }
@@ -315,10 +306,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
                     itemCount: _messages.length,
                     itemBuilder: (context, i) {
                       final msg = _messages[i];
-                      return _MessageBubble(
-                        message: msg,
-                        viewerRole: widget.viewerRole,
-                      );
+                      return _MessageBubble(message: msg);
                     },
                   ),
           ),
@@ -335,14 +323,13 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.viewerRole});
+  const _MessageBubble({required this.message});
 
   final TicketMessageModel message;
-  final String viewerRole;
 
   @override
   Widget build(BuildContext context) {
-    final isOwn = message.senderRole == viewerRole;
+    final isOwn = message.senderRole == 'user';
     return Align(
       alignment: isOwn ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(

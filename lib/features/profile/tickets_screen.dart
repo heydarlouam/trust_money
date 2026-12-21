@@ -106,8 +106,7 @@ class _TicketsScreenState extends State<TicketsScreen> {
               unread: unread.unreadForTicket(ticket.id),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) =>
-                      TicketChatScreen(ticketId: ticket.id, viewerRole: 'user'),
+                  builder: (_) => TicketChatScreen(ticketId: ticket.id),
                 ),
               ),
             ),

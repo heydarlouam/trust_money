@@ -327,20 +327,15 @@ Future<void> insertTicketMessage(String ticketId, String message) async {
   });
 }
 
-/// Lightweight unread counts (total + per-ticket) for the current viewer.
-///
-/// - [admin] == false → user side: counts unread **admin** messages.
-/// - [admin] == true  → admin side: counts unread **user** messages.
+/// Unread counts for the current user: unread messages **from support/admin**.
 ///
 /// Only `id`/`ticket_id` are fetched (never full messages) and RLS scopes the
 /// rows to the tickets the current user is allowed to see.
-Future<({int total, Map<String, int> perTicket})> fetchUnreadCounts({
-  required bool admin,
-}) async {
+Future<({int total, Map<String, int> perTicket})> fetchUnreadCounts() async {
   final res = await supabase
       .from('ticket_messages')
       .select('id, ticket_id')
-      .eq('sender_role', admin ? 'user' : 'admin')
+      .eq('sender_role', 'admin')
       .isFilter('read_at', null);
   final perTicket = <String, int>{};
   for (final row in res as List) {
@@ -362,24 +357,4 @@ Future<void> markTicketMessagesRead(String ticketId) async {
     'mark_ticket_messages_read',
     params: {'p_ticket_id': ticketId},
   );
-}
-
-/// Admin ticket list — all tickets, not just the current user's.
-Future<List<TicketModel>> fetchAdminTickets() async {
-  final res = await supabase
-      .from('tickets')
-      .select(
-        '*, ticket_messages(id, sender_id, sender_role, message, created_at)',
-      )
-      .order('created_at', ascending: false);
-  return [
-    for (final row in res as List)
-      TicketModel.fromJson(
-        (row as Map).cast<String, dynamic>(),
-        messages: [
-          for (final m in (row['ticket_messages'] as List? ?? const []))
-            TicketMessageModel.fromJson((m as Map).cast<String, dynamic>()),
-        ],
-      ),
-  ];
 }

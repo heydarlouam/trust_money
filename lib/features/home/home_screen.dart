@@ -51,23 +51,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _initUnread() async {
     final user = supabase.auth.currentUser;
     if (user == null) return;
-    var admin = false;
-    try {
-      final data = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', user.id)
-          .maybeSingle();
-      admin = (data?['role'] as String?) == 'admin';
-    } catch (_) {
-      // Non-fatal; counts/notifications initialize as a regular user.
-    }
     if (!mounted) return;
-    _unread.onIncomingMessage = (msg) => _showIncomingNotification(msg, admin);
-    await _unread.initialize(admin: admin);
+    _unread.onIncomingMessage = _showIncomingNotification;
+    await _unread.initialize();
   }
 
-  void _showIncomingNotification(TicketMessageModel msg, bool admin) {
+  void _showIncomingNotification(TicketMessageModel msg) {
     if (!mounted) return;
     const maxLen = 70;
     final snippet = msg.message.length > maxLen
@@ -87,10 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
             label: 'Open',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => TicketChatScreen(
-                  ticketId: msg.ticketId,
-                  viewerRole: admin ? 'admin' : 'user',
-                ),
+                builder: (_) => TicketChatScreen(ticketId: msg.ticketId),
               ),
             ),
           ),

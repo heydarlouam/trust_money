@@ -19,7 +19,6 @@ class UnreadController extends ChangeNotifier {
   static final UnreadController instance = UnreadController._();
 
   bool _initialized = false;
-  bool _admin = false;
   int _total = 0;
   final Map<String, int> _perTicket = {};
   String? _activeChatTicketId;
@@ -29,14 +28,13 @@ class UnreadController extends ChangeNotifier {
   /// Set by the app shell to deliver in-app notifications.
   void Function(TicketMessageModel message)? onIncomingMessage;
 
-  bool get isAdmin => _admin;
+  bool get isAdmin => false;
   int get totalUnread => _total;
   int unreadForTicket(String ticketId) => _perTicket[ticketId] ?? 0;
   String? get activeChatTicketId => _activeChatTicketId;
 
   /// Fetches counts and subscribes to Realtime once.
-  Future<void> initialize({required bool admin}) async {
-    _admin = admin;
+  Future<void> initialize() async {
     await refresh();
     if (!_initialized) {
       _initialized = true;
@@ -50,7 +48,7 @@ class UnreadController extends ChangeNotifier {
 
   Future<void> refresh() async {
     try {
-      final counts = await fetchUnreadCounts(admin: _admin);
+      final counts = await fetchUnreadCounts();
       _total = counts.total;
       _perTicket.clear();
       _perTicket.addAll(counts.perTicket);
@@ -82,8 +80,8 @@ class UnreadController extends ChangeNotifier {
   }
 
   void _handleNewMessage(TicketMessageModel msg) {
-    // Never count/notify messages sent by our own side.
-    if (msg.senderRole == (_admin ? 'admin' : 'user')) return;
+    // Never count/notify messages sent by our own side (the user).
+    if (msg.senderRole == 'user') return;
     // Chat already open: the chat screen marks it read; no badge/notification.
     if (_activeChatTicketId == msg.ticketId) return;
 

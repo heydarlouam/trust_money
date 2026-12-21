@@ -105,7 +105,11 @@ String orderErrorMessage(Object e, {String fallback = 'Error'}) {
   if (s.contains('Insufficient commission')) {
     return 'Insufficient balance for commission.';
   }
-  if (s.contains('No market price')) {
+  // The SQL functions raise 'Missing, invalid or stale quote for <symbol>'
+  // (place_order / get_fresh_market_quote / settle_order). The legacy
+  // 'No market price' text is kept for older deployments.
+  if (s.contains('No market price') ||
+      s.contains('Missing, invalid or stale quote')) {
     return 'Market price not available. Please try again.';
   }
   if (s.contains('Invalid pending price')) return 'Enter a valid price';

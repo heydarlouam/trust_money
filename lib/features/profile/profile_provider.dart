@@ -28,7 +28,6 @@ class ProfileProvider extends ChangeNotifier {
   String? get error => _error;
   String? get successMessage => _successMessage;
   String? get role => _profile?['role'] as String?;
-  bool get isAdmin => role == 'admin';
 
   /// Fetches the current user's profile row.
   ///

@@ -3,10 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/supabase_client.dart';
-import 'package:trust_money/core/text_formatters.dart';
-import 'package:trust_money/features/profile/admin_tickets_screen.dart';
 import 'package:trust_money/features/profile/profile_provider.dart';
 import 'package:trust_money/features/profile/profile_widgets.dart';
 import 'package:trust_money/features/profile/tickets_screen.dart';
@@ -49,13 +46,6 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   final _nameController = TextEditingController();
   late final ProfileProvider _provider;
-  bool? _lastRole;
-  final _adminEmailCtrl = TextEditingController();
-  final _adminAmountCtrl = TextEditingController();
-  List<Map<String, dynamic>> _users = [];
-  bool _adminBusy = false;
-  String? _adminMessage;
-  bool _adminError = false;
   Timer? _timer;
 
   // Reads are forwarded to the feature provider so the build methods keep
@@ -79,8 +69,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _autoRefresh() async {
     await _provider.loadProfile(silent: true);
-    if (!mounted) return;
-    if (_provider.isAdmin) _loadUsers();
   }
 
   void _onProfileChanged() {
@@ -88,12 +76,6 @@ class _ProfilePageState extends State<ProfilePage> {
     final name = _provider.profile?['full_name'] as String?;
     if (name != null && name != _nameController.text) {
       _nameController.text = name;
-    }
-    final role = _provider.isAdmin;
-    if (role != _lastRole) {
-      _lastRole = role;
-      UnreadController.instance.initialize(admin: role);
-      if (role) _loadUsers();
     }
   }
 
@@ -103,8 +85,6 @@ class _ProfilePageState extends State<ProfilePage> {
     _provider.removeListener(_onProfileChanged);
     _provider.dispose();
     _nameController.dispose();
-    _adminEmailCtrl.dispose();
-    _adminAmountCtrl.dispose();
     super.dispose();
   }
 
@@ -297,19 +277,6 @@ class _ProfilePageState extends State<ProfilePage> {
       const SizedBox(height: 12),
       Card(
         child: ListTile(
-          leading: Icon(Icons.badge_outlined, color: Colors.red.shade700),
-          title: const Text('Role'),
-          trailing: Chip(
-            label: Text(
-              ((_profile?['role'] as String?) ?? 'user').toUpperCase(),
-            ),
-            backgroundColor: _roleColor(_profile?['role']),
-          ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      Card(
-        child: ListTile(
           leading: Icon(
             Icons.calendar_today_outlined,
             color: Colors.red.shade700,
@@ -353,7 +320,6 @@ class _ProfilePageState extends State<ProfilePage> {
     ];
 
     List<Widget> supportSection() {
-      final admin = (_profile?['role'] as String?) == 'admin';
       return [
         const _SectionHeader(icon: Icons.support_agent, title: 'Support'),
         const SizedBox(height: 10),
@@ -363,131 +329,18 @@ class _ProfilePageState extends State<ProfilePage> {
             return ProfileModuleCard(
               icon: Icons.chat_bubble_outline,
               title: 'Support Tickets',
-              subtitle: admin
-                  ? 'Manage user support requests'
-                  : 'Contact support and track your requests',
+              subtitle: 'Contact support and track your requests',
               trailingBadge: count > 0
                   ? (count >= 100 ? '99+' : '$count')
                   : null,
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => admin
-                      ? const AdminTicketsScreen()
-                      : const TicketsScreen(),
-                ),
-              ),
+              onTap: () => Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (_) => const TicketsScreen())),
             );
           },
         ),
       ];
     }
-
-    Widget adminCard() => Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.admin_panel_settings,
-                  size: 18,
-                  color: Colors.red.shade700,
-                ),
-                const SizedBox(width: 6),
-                const Text(
-                  'Admin — Demo Balance',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _adminEmailCtrl,
-              decoration: const InputDecoration(
-                labelText: 'User email',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _adminAmountCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    inputFormatters: const [
-                      NumericTextFormatter(allowDecimal: true),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: 'New balance (USD)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: _adminBusy ? null : _applyAdminBalance,
-                  icon: const Icon(Icons.payments_outlined, size: 18),
-                  label: const Text('Apply'),
-                ),
-              ],
-            ),
-            if (_adminMessage != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                _adminMessage!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: _adminError ? Colors.red : Colors.green,
-                ),
-              ),
-            ],
-            const SizedBox(height: 8),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: const Text('Users', style: TextStyle(fontSize: 13)),
-              children: [
-                for (final u in _users) ...[
-                  ListTile(
-                    dense: true,
-                    title: Text(
-                      '${u['full_name'] ?? '(no name)'}',
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    subtitle: Text(
-                      (u['id'] as String).substring(0, 8),
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '\$${_formatBalance(u['balance'])}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          onPressed: () => _setUserBalance(u),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
 
     Widget signOutButton() => SizedBox(
       width: double.infinity,
@@ -587,11 +440,6 @@ class _ProfilePageState extends State<ProfilePage> {
                                     ...accountCards(),
                                     const SizedBox(height: 24),
                                     ...supportSection(),
-                                    if ((_profile?['role'] as String?) ==
-                                        'admin') ...[
-                                      const SizedBox(height: 12),
-                                      adminCard(),
-                                    ],
                                     const SizedBox(height: 32),
                                     signOutButton(),
                                   ],
@@ -611,11 +459,6 @@ class _ProfilePageState extends State<ProfilePage> {
                                     ...financeSection(),
                                     const SizedBox(height: 24),
                                     ...supportSection(),
-                                    if ((_profile?['role'] as String?) ==
-                                        'admin') ...[
-                                      const SizedBox(height: 12),
-                                      adminCard(),
-                                    ],
                                     const SizedBox(height: 32),
                                     signOutButton(),
                                   ],
@@ -628,101 +471,6 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
       ),
     );
-  }
-
-  Future<void> _loadUsers() async {
-    try {
-      final res = await supabase
-          .from('profiles')
-          .select('id, full_name, balance, role');
-      if (mounted) {
-        setState(() => _users = (res as List).cast<Map<String, dynamic>>());
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _applyAdminBalance() async {
-    final email = _adminEmailCtrl.text.trim();
-    final amount = double.tryParse(_adminAmountCtrl.text.trim());
-    if (email.isEmpty || amount == null) {
-      setState(() {
-        _adminMessage = 'Email and valid amount required.';
-        _adminError = true;
-      });
-      return;
-    }
-    setState(() {
-      _adminBusy = true;
-      _adminMessage = null;
-    });
-    try {
-      await supabase.rpc(
-        'admin_update_balance_by_email',
-        params: {
-          'target_email': email,
-          'new_balance': amount,
-          'p_reason': 'Admin top-up',
-        },
-      );
-      setState(() {
-        _adminMessage = 'Balance updated.';
-        _adminError = false;
-      });
-      await _provider.loadProfile();
-      _loadUsers();
-    } catch (e) {
-      setState(() {
-        _adminMessage = 'Error: $e';
-        _adminError = true;
-      });
-    } finally {
-      if (mounted) setState(() => _adminBusy = false);
-    }
-  }
-
-  Future<void> _setUserBalance(Map<String, dynamic> user) async {
-    final ctrl = TextEditingController(text: '${user['balance']}');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Set demo balance'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: const [NumericTextFormatter(allowDecimal: true)],
-          decoration: const InputDecoration(labelText: 'New balance (USD)'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Apply'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final amount = double.tryParse(ctrl.text.trim());
-    if (amount == null) return;
-    try {
-      await supabase.rpc(
-        'admin_update_balance',
-        params: {
-          'target_user_id': user['id'],
-          'new_balance': amount,
-          'p_reason': 'Admin top-up',
-        },
-      );
-      await _provider.loadProfile();
-      _loadUsers();
-    } catch (e) {
-      if (mounted) {
-        showTopToast(context, 'Error: $e');
-      }
-    }
   }
 
   String _formatBalance(dynamic balance) {
@@ -738,17 +486,6 @@ class _ProfilePageState extends State<ProfilePage> {
       return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
     } catch (_) {
       return '—';
-    }
-  }
-
-  Color? _roleColor(dynamic role) {
-    switch (role) {
-      case 'admin':
-        return Colors.red.shade800;
-      case 'deputy':
-        return Colors.orange.shade800;
-      default:
-        return Colors.blue.shade800;
     }
   }
 }

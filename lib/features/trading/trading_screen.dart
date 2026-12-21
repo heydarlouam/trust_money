@@ -339,7 +339,12 @@ class _TradingScreenState extends State<TradingScreen> {
       } on PostgrestException catch (e) {
         // Market prices come from the Python engine; if none are ready yet,
         // wait briefly and retry once (idempotent via client_request_id).
-        if (!e.message.contains('No market price')) rethrow;
+        // SQL raises 'Missing, invalid or stale quote for <symbol>'; older
+        // deployments used 'No market price'. Retry once for both.
+        if (!e.message.contains('No market price') &&
+            !e.message.contains('Missing, invalid or stale quote')) {
+          rethrow;
+        }
         await Future.delayed(const Duration(milliseconds: 900));
         res = await supabase.rpc('place_order', params: params);
       }
