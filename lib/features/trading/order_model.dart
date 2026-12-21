@@ -73,12 +73,27 @@ class OrderModel {
   });
 
   static String _str(dynamic v, [String fallback = '']) =>
-      v is String ? v : fallback;
+      v is String ? v.trim() : fallback;
 
+  /// Accept ISO timestamps and Unix timestamps (seconds or milliseconds).
+  /// The API history feed may serialize these fields in either representation.
   static DateTime? _parseDate(dynamic v) {
     if (v == null) return null;
     if (v is DateTime) return v;
-    return DateTime.tryParse(v.toString());
+    if (v is num) {
+      final raw = v.toInt();
+      final milliseconds = raw.abs() < 100000000000 ? raw * 1000 : raw;
+      return DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true);
+    }
+    final text = v.toString().trim();
+    if (text.isEmpty) return null;
+    final numeric = num.tryParse(text);
+    if (numeric != null) {
+      final raw = numeric.toInt();
+      final milliseconds = raw.abs() < 100000000000 ? raw * 1000 : raw;
+      return DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true);
+    }
+    return DateTime.tryParse(text);
   }
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
@@ -99,8 +114,8 @@ class OrderModel {
     return OrderModel(
       id: _str(json['id']),
       userId: _str(json['user_id']),
-      symbol: _str(json['symbol']),
-      side: _str(json['side']),
+      symbol: _str(json['symbol']).toUpperCase(),
+      side: _str(json['side']).toLowerCase(),
       orderType: _str(json['order_type'], 'market'),
       size: size,
       entryPrice: entryPrice,
@@ -108,7 +123,7 @@ class OrderModel {
       exitPrice: exitPrice,
       takeProfit: takeProfit,
       stopLoss: stopLoss,
-      status: _str(json['status'], 'open'),
+      status: _str(json['status'], 'open').toLowerCase(),
       pnl: pnl,
       commission: commission,
       leverage: leverage,
