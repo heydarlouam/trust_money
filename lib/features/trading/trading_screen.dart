@@ -673,7 +673,7 @@ class _TradingScreenState extends State<TradingScreen> {
           lineStyle: LineStyle.dashed, axisLabelVisible: true, title: 'TP',
         )));
       }
-      final opened = o.openedAt;
+      final opened = o.openedAt ?? o.createdAt;
       if (opened != null) {
         final ts = opened.toUtc().millisecondsSinceEpoch ~/ 1000;
         final markerTime = _nearestBarTime(ts, firstTime, lastTime);
