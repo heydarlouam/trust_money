@@ -5,7 +5,6 @@ import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/helpers.dart';
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/core/text_formatters.dart';
 import 'package:trust_money/features/trading/biquote_stream.dart';
 import 'package:trust_money/features/trading/instrument_utils.dart';
@@ -52,8 +51,8 @@ class _PositionsScreenState extends State<PositionsScreen> {
   @override
   void initState() {
     super.initState();
-    final signedIn = supabase.auth.currentSession != null;
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+    final signedIn = runflare.auth.currentSession != null;
+    _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       if (!mounted) return;
       if (auth.session != null) {
         _refresh();
@@ -85,9 +84,9 @@ class _PositionsScreenState extends State<PositionsScreen> {
 
   /// بارگذاری اندازه قرارداد نمادها از جدول instruments برای محاسبه PnL
   Future<void> _loadInstruments() async {
-    if (supabase.auth.currentUser == null) return;
+    if (runflare.auth.currentUser == null) return;
     try {
-      final res = await supabase
+      final res = await runflare
           .from('instruments')
           .select('symbol, contract_size');
       if (!mounted) return;
@@ -107,10 +106,10 @@ class _PositionsScreenState extends State<PositionsScreen> {
   /// اشتراک realtime روی جدول orders کاربر — به‌روزرسانی بلافاصلهٔ UI
   /// پس از هر تغییری که موتور Python در سفارش‌ها ایجاد می‌کند.
   void _setupRealtimeOrders() {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     _ordersChannel?.unsubscribe();
-    _ordersChannel = supabase
+    _ordersChannel = runflare
         .channel('public:orders:${user.id}')
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -150,16 +149,16 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _refresh() async {
-    if (supabase.auth.currentUser == null) return;
+    if (runflare.auth.currentUser == null) return;
     await Future.wait([_loadSummary(), _loadMyOrders()]);
     // Live prices now come from WebSocket.
   }
 
   Future<void> _loadSummary({bool retried = false}) async {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
-      final res = await supabase.rpc('get_account_summary');
+      final res = await runflare.rpc('get_account_summary');
       if (!mounted) return;
       final Map<String, dynamic>? row;
       if (res is List) {
@@ -199,7 +198,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
   /// نمی‌شود — PnL/balance/margin مرجع موتور Python هستند.
   Future<void> _fallbackSummary(String userId) async {
     try {
-      final prof = await supabase
+      final prof = await runflare
           .from('profiles')
           .select(
             'balance, liquidated, equity, used_margin, free_margin, '
@@ -236,10 +235,10 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _loadMyOrders({bool retried = false}) async {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
-      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      final res = await runflare.rpc('get_orders', params: {'p_status': null});
       if (mounted) {
         setState(() {
           _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
@@ -264,7 +263,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _connectStream() async {
-    if (supabase.auth.currentUser == null) return;
+    if (runflare.auth.currentUser == null) return;
     try {
       _tickSub?.cancel();
       _tickSub = _stream.tickStream.listen((tick) {
@@ -402,7 +401,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
     // موتور Python واقعاً می‌بندد. هیچ منطق اجرایی در Flutter نیست.
     for (final o in openOrders) {
       try {
-        await supabase.rpc('close_order', params: {'p_order_id': o.id});
+        await runflare.rpc('close_order', params: {'p_order_id': o.id});
       } catch (e) {
         if (mounted) showTopToast(context, 'Error closing ${o.symbol}: $e');
       }
@@ -449,7 +448,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await supabase.rpc('close_order', params: {'p_order_id': order.id});
+      await runflare.rpc('close_order', params: {'p_order_id': order.id});
       if (mounted) {
         showTopToast(context, 'Close request sent to engine', ok: true);
       }
@@ -463,7 +462,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
 
   Future<void> _cancelMyOrder(OrderModel order) async {
     try {
-      await supabase.rpc('cancel_order', params: {'p_id': order.id});
+      await runflare.rpc('cancel_order', params: {'p_id': order.id});
       await _refresh();
     } catch (e) {
       if (mounted) {
@@ -670,7 +669,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
     final sl = slCtrl.text.isEmpty ? null : double.tryParse(slCtrl.text);
 
     try {
-      await supabase.rpc(
+      await runflare.rpc(
         'edit_order',
         params: {
           'p_order_id': order.id,
