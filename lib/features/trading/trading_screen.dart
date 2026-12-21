@@ -912,6 +912,7 @@ class _TradingScreenState extends State<TradingScreen> {
     setState(() => _type = type);
     _main = _createMain(type);
     _pushAll();
+    _renderOrdersOnChart();
   }
 
   /// تغییر تایم‌فریم و بارگذاری مجدد کندل‌ها
@@ -1923,7 +1924,7 @@ class TradeHistoryOverlay extends ChartPrimitive {
     const dashLength = 4.0;
     const gapLength = 3.0;
     for (var start = 0.0; start < length; start += dashLength + gapLength) {
-      final end = math.min(start + dashLength, length);
+      final end = math.min(start + dashLength, length).toDouble();
       final a = start / length;
       final b = end / length;
       canvas.drawLine(
