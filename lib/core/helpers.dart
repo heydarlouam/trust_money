@@ -69,12 +69,44 @@ String fmtDateOnly(dynamic v) {
   return '${months[dt.month - 1]} ${dt.day}, ${dt.year}';
 }
 
+/// Maps trading-engine market-data and execution codes to clear messages.
+String? _friendlyTradingApiMessage(String raw) {
+  final message = raw.toLowerCase();
+  if (message.contains('market_closed:')) {
+    return 'This market is currently closed for trading.';
+  }
+  if (message.contains('stale_quote:')) {
+    return 'The latest market price is delayed. Please wait for an updated price and try again.';
+  }
+  if (message.contains('quote_missing:')) {
+    return 'A market price is not available for this symbol right now.';
+  }
+  if (message.contains('feed_disconnected:')) {
+    return 'The market-data connection is temporarily unavailable. Please try again shortly.';
+  }
+  if (message.contains('feed_subscription_unconfirmed:')) {
+    return 'Live prices for this symbol are not available yet. Please try again shortly.';
+  }
+  if (message.contains('market_state_unknown:')) {
+    return 'The trading status of this market is not confirmed yet. Please try again shortly.';
+  }
+  if (message.contains('invalid_quote:')) {
+    return 'The market returned an invalid price. Your order was not placed.';
+  }
+  if (message.contains('insufficient_margin:')) {
+    return 'Insufficient margin. Reduce your position size.';
+  }
+  return null;
+}
+
 /// Converts Runflare API errors into understandable user-facing messages.
 String friendlyApiError(
   Object e, {
   String fallback = 'Something went wrong',
 }) {
   if (e is RunflareApiException && e.message.isNotEmpty) {
+    final tradingMessage = _friendlyTradingApiMessage(e.message);
+    if (tradingMessage != null) return tradingMessage;
     switch (e.message) {
       case 'open_positions_must_be_closed':
         return 'You have open positions. Close all open positions before requesting a withdrawal.';
@@ -107,6 +139,8 @@ String friendlyApiError(
 /// Maps known trading API errors to user-friendly messages.
 String orderErrorMessage(Object e, {String fallback = 'Error'}) {
   final s = e.toString();
+  final tradingMessage = _friendlyTradingApiMessage(s);
+  if (tradingMessage != null) return tradingMessage;
   if (s.contains('Not authenticated')) return 'Please sign in to trade';
   if (s.contains('Account is liquidated')) {
     return 'Account is liquidated. Trading is disabled.';
