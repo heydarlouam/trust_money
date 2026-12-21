@@ -280,8 +280,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.7.2"
-  gotrue:
-    dependency: transitive
     description:
       name: gotrue
       sha256: cca816226824160e40d149816fd89740cc64dda1eaa3d9161e334330b18bba89
@@ -584,8 +582,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "6.5.4"
-  postgrest:
-    dependency: transitive
     description:
       name: postgrest
       sha256: f1266a1222edcd4f63951e979c788bd5d5598c8f31a9d1ee9c27a101e8e799bd
@@ -608,8 +604,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.1"
-  realtime_client:
-    dependency: transitive
     description:
       name: realtime_client
       sha256: "2ef680d83ba2c0f76019d16194ca7067fa2458b2d4091b52323a9ca4a964fd40"
@@ -757,29 +751,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.4.1"
-  supabase:
-    dependency: transitive
-    description:
-      name: supabase
-      sha256: c8ecf972d446f45aaf9431920d8d55e6b404d40a6b0a94549665585ac0cf6fd6
-      url: "https://pub.dev"
-    source: hosted
-    version: "2.16.6"
-  supabase_common:
-    dependency: transitive
-    description:
-      name: supabase_common
-      sha256: a7961a44953cf8d9da049381fc3377516348255042fbb12b9d4f8540816f2fe9
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.1.2"
-    dependency: "direct main"
-    description:
-      name: supabase_flutter
-      sha256: "32a677e518840e9add0ddf6b44425809ff69bbb73c310187dfe56c5764afe8a9"
-      url: "https://pub.dev"
-    source: hosted
-    version: "2.18.5"
   swm_chart:
     dependency: "direct overridden"
     description:
