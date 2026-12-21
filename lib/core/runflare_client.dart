@@ -636,14 +636,13 @@ class RunflareClient {
           if (ticketId != null && ticketId.isNotEmpty) {
             rows = await _loadTicketMessages(ticketId);
           } else {
-            final ticketData = (await _request('GET', '/tickets') as Map)
+            final messageData = (await _request('GET', '/ticket-messages') as Map)
                 .cast<String, dynamic>();
-            rows = [];
-            for (final ticket in ticketData['tickets'] as List? ?? const []) {
-              rows.addAll(
-                await _loadTicketMessages((ticket as Map)['id'].toString()),
-              );
-            }
+            rows = (messageData['messages'] as List? ?? const [])
+                .map((item) => _ticketMessageAsSupabase(
+                      (item as Map).cast<String, dynamic>(),
+                    ))
+                .toList();
           }
           return _finishRows(rows, query);
         }
@@ -815,12 +814,13 @@ class RunflareClient {
         if (filter?.column == 'ticket_id') {
           return _loadTicketMessages(filter!.value.toString());
         }
-        final data = (await _request('GET', '/tickets') as Map).cast<String, dynamic>();
-        final rows = <Map<String, dynamic>>[];
-        for (final t in data['tickets'] as List? ?? const []) {
-          rows.addAll(await _loadTicketMessages((t as Map)['id'].toString()));
-        }
-        return rows;
+        final data = (await _request('GET', '/ticket-messages') as Map)
+            .cast<String, dynamic>();
+        return (data['messages'] as List? ?? const [])
+            .map((item) => _ticketMessageAsSupabase(
+                  (item as Map).cast<String, dynamic>(),
+                ))
+            .toList();
       default:
         return const [];
     }
