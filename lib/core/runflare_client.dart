@@ -253,7 +253,7 @@ class RunflareClient {
     String? idempotencyKey,
     bool retryUnauthorized = true,
   }) async {
-    final uri = Uri.parse('\${runflareApiUrl.replaceFirst(RegExp(r'/+$'), '')}$path')
+    final uri = Uri.parse('${runflareApiUrl.replaceFirst(RegExp(r'/+$'), '')}$path')
         .replace(queryParameters: query);
     final headers = <String, String>{
       'Accept': 'application/json',
