@@ -408,8 +408,7 @@ class _TradingScreenState extends State<TradingScreen> {
       if (mounted) {
         showTopToast(context, 'Order placed successfully', ok: true);
       }
-      _loadBalance();
-      _onHeartbeat();
+      // Account and order state are refreshed by the shared Runflare WebSocket.
       return true;
     } catch (e) {
       if (mounted) showTopToast(context, orderErrorMessage(e));
