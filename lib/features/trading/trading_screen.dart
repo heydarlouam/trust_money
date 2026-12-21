@@ -1924,11 +1924,11 @@ class TradeHistoryOverlay extends ChartPrimitive {
     final length = math.sqrt(dx * dx + dy * dy);
     if (length <= 0) return;
     final paint = Paint()
-      ..color = color.withValues(alpha: 0.9)
-      ..strokeWidth = 1.5
+      ..color = color.withValues(alpha: 0.95)
+      ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
-    const dashLength = 4.0;
-    const gapLength = 3.0;
+    const dashLength = 5.0;
+    const gapLength = 4.0;
     for (var start = 0.0; start < length; start += dashLength + gapLength) {
       final end = math.min(start + dashLength, length).toDouble();
       final a = start / length;
@@ -1942,22 +1942,24 @@ class TradeHistoryOverlay extends ChartPrimitive {
   }
 
   void _drawPoint(Canvas canvas, Offset point, Color color, {bool isExit = false}) {
+    // Dark halo keeps both markers readable over green and red candles.
     canvas.drawCircle(
       point,
-      5,
+      isExit ? 6.0 : 5.5,
       Paint()..color = const Color(0xFF131722),
     );
     canvas.drawCircle(
       point,
-      4,
+      isExit ? 5.0 : 4.5,
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8,
+        ..strokeWidth = 1.9,
     );
+    // Entry is a hollow marker; exit has a stronger filled center.
     canvas.drawCircle(
       point,
-      isExit ? 1.8 : 2.2,
+      isExit ? 2.7 : 2.0,
       Paint()..color = color,
     );
   }
