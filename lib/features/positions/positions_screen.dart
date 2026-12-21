@@ -32,6 +32,9 @@ class _PositionsScreenState extends State<PositionsScreen> {
   StreamSubscription<Map<String, dynamic>>? _tickSub;
   StreamSubscription<AuthState>? _authSub;
   RealtimeChannel? _ordersChannel;
+  bool _loadingOrders = false;
+  bool _loadingSummary = false;
+  int _loadGeneration = 0;
 
   // رنگ‌های تم ترندو
   static const Color bgColor = Color(0xFF131722);
@@ -54,6 +57,9 @@ class _PositionsScreenState extends State<PositionsScreen> {
     final signedIn = runflare.auth.currentSession != null;
     _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       if (!mounted) return;
+      _loadGeneration++;
+      _loadingOrders = false;
+      _loadingSummary = false;
       if (auth.session != null) {
         _refresh();
         _connectStream();
@@ -108,7 +114,8 @@ class _PositionsScreenState extends State<PositionsScreen> {
   void _setupRealtimeOrders() {
     final user = runflare.auth.currentUser;
     if (user == null) return;
-    _ordersChannel?.unsubscribe();
+    final oldChannel = _ordersChannel;
+    if (oldChannel != null) unawaited(runflare.removeChannel(oldChannel));
     _ordersChannel = runflare
         .channel('public:orders:${user.id}')
         .onTableChanges(
@@ -155,11 +162,14 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _loadSummary({bool retried = false}) async {
+    if (_loadingSummary) return;
     final user = runflare.auth.currentUser;
     if (user == null) return;
+    _loadingSummary = true;
+    final generation = _loadGeneration;
     try {
       final res = await runflare.rpc('get_account_summary');
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final Map<String, dynamic>? row;
       if (res is List) {
         row = res.isEmpty ? null : (res.first as Map).cast<String, dynamic>();
@@ -180,7 +190,10 @@ class _PositionsScreenState extends State<PositionsScreen> {
       debugPrint('_loadSummary failed: $e');
       if (!retried) {
         await Future.delayed(const Duration(milliseconds: 700));
-        await _loadSummary(retried: true);
+        if (mounted && generation == _loadGeneration) {
+          _loadingSummary = false;
+          await _loadSummary(retried: true);
+        }
       } else {
         await _fallbackSummary(user.id);
         if (mounted) {
@@ -190,6 +203,8 @@ class _PositionsScreenState extends State<PositionsScreen> {
           );
         }
       }
+    } finally {
+      if (generation == _loadGeneration) _loadingSummary = false;
     }
   }
 
@@ -235,11 +250,14 @@ class _PositionsScreenState extends State<PositionsScreen> {
   }
 
   Future<void> _loadMyOrders({bool retried = false}) async {
+    if (_loadingOrders) return;
     final user = runflare.auth.currentUser;
     if (user == null) return;
+    _loadingOrders = true;
+    final generation = _loadGeneration;
     try {
       final res = await runflare.rpc('get_orders', params: {'p_status': null});
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
         });
@@ -257,15 +275,21 @@ class _PositionsScreenState extends State<PositionsScreen> {
       debugPrint('_loadMyOrders failed: $e');
       if (!retried) {
         await Future.delayed(const Duration(milliseconds: 700));
-        await _loadMyOrders(retried: true);
+        if (mounted && generation == _loadGeneration) {
+          _loadingOrders = false;
+          await _loadMyOrders(retried: true);
+        }
       }
+    } finally {
+      if (generation == _loadGeneration) _loadingOrders = false;
     }
   }
 
   Future<void> _connectStream() async {
     if (runflare.auth.currentUser == null) return;
     try {
-      _tickSub?.cancel();
+      await _tickSub?.cancel();
+      if (!mounted) return;
       _tickSub = _stream.tickStream.listen((tick) {
         final symbol = tick['symbol'] as String?;
         if (symbol == null) return;
