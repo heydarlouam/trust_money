@@ -224,7 +224,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ? timeFiltered
         : timeFiltered.where((o) => o.symbol == _symbolFilter).toList();
     final closed = timeFiltered.where((o) => o.status == 'closed').toList();
-    final totalProfit = closed.fold<double>(0, (sum, o) => sum + (o.pnl ?? 0));
+    final selectedClosed = visible.where((o) => o.status == 'closed');
+    final totalProfit = selectedClosed.fold<double>(0, (sum, o) => sum + (o.pnl ?? 0));
     final bySymbol = <String, double>{};
     for (final order in closed) {
       bySymbol[order.symbol] = (bySymbol[order.symbol] ?? 0) + (order.pnl ?? 0);
