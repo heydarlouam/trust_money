@@ -32,6 +32,7 @@ class OrderModel {
   /// نیست (fallback فقط برای جلوگیری از crash است، نه زمان واقعی).
   final DateTime? createdAt;
 
+  final DateTime? openedAt;
   final DateTime? closedAt;
 
   OrderModel({
@@ -52,6 +53,7 @@ class OrderModel {
     this.leverage = 1,
     this.margin = 0,
     this.createdAt,
+    this.openedAt,
     this.closedAt,
   });
 
@@ -96,8 +98,14 @@ class OrderModel {
       commission: commission,
       leverage: leverage,
       margin: margin,
-      createdAt: _parseDate(json['created_at']),
-      closedAt: _parseDate(json['closed_at']),
+      createdAt: _parseDate(json['created_at'] ?? json['createdAt']),
+      openedAt: _parseDate(
+        json['openTime'] ?? json['open_time'] ?? json['opened_at'] ??
+        json['openedAt'] ?? json['created_at'] ?? json['createdAt'],
+      ),
+      closedAt: _parseDate(
+        json['closeTime'] ?? json['close_time'] ?? json['closed_at'] ?? json['closedAt'],
+      ),
     );
   }
 }
