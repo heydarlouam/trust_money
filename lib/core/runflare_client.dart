@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 /// Set RUNFLARE_API_URL at build time, e.g.
 /// --dart-define=RUNFLARE_API_URL=https://your-service.runflare.run
 const String runflareApiUrl = String.fromEnvironment(
-  'https://trade.tmtrustmoney.com',
+  'RUNFLARE_API_URL',
   defaultValue: 'https://trade.tmtrustmoney.com',
 );
 
