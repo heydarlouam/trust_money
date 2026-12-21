@@ -693,7 +693,7 @@ class _TradingScreenState extends State<TradingScreen> {
     for (final o in closedOrders) {
       final opened = o.openedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
       final closed = o.closedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
-      if (opened > closed || closed < firstTime || opened > lastTime) {
+      if (opened >= closed || closed < firstTime || opened > lastTime) {
         skippedClosed++;
         continue;
       }
@@ -743,6 +743,7 @@ class _TradingScreenState extends State<TradingScreen> {
     }
 
     if (markers.isNotEmpty) {
+      markers.sort((a, b) => a.time.compareTo(b.time));
       _historyMarkers = createSeriesMarkers(_main);
       _historyMarkers!.setMarkers(markers);
     }
