@@ -91,6 +91,7 @@ class Session {
     required this.expiresIn,
     required this.user,
     this.tokenType = 'Bearer',
+    this.issuedAt,
   });
 
   final String accessToken;
@@ -98,12 +99,18 @@ class Session {
   final int expiresIn;
   final String tokenType;
   final RunflareUser user;
+  final DateTime? issuedAt;
 
-  factory Session.fromJson(Map<String, dynamic> json) => Session(
+  factory Session.fromJson(
+    Map<String, dynamic> json, {
+    DateTime? fallbackIssuedAt,
+  }) => Session(
         accessToken: (json['accessToken'] ?? json['access_token'] ?? '').toString(),
         refreshToken: (json['refreshToken'] ?? json['refresh_token'] ?? '').toString(),
         expiresIn: _intValue(json['expiresIn'] ?? json['expires_in'], fallback: 900),
         tokenType: (json['tokenType'] ?? json['token_type'] ?? 'Bearer').toString(),
+        issuedAt: DateTime.tryParse(json['issuedAt']?.toString() ?? '') ??
+            fallbackIssuedAt ?? DateTime.now(),
         user: RunflareUser.fromJson(
           (json['user'] as Map?)?.cast<String, dynamic>() ?? const {},
         ),
@@ -113,6 +120,7 @@ class Session {
         'accessToken': accessToken,
         'refreshToken': refreshToken,
         'expiresIn': expiresIn,
+        'issuedAt': issuedAt?.toIso8601String(),
         'tokenType': tokenType,
         'user': {
           'id': user.id,
@@ -129,6 +137,7 @@ class Session {
         refreshToken: refreshToken,
         expiresIn: expiresIn,
         tokenType: tokenType,
+        issuedAt: issuedAt,
         user: user ?? this.user,
       );
 }
@@ -238,6 +247,7 @@ class RunflareClient {
   WebSocketChannel? _realtimeSocket;
   StreamSubscription<dynamic>? _realtimeSocketSubscription;
   Timer? _realtimeReconnectTimer;
+  Timer? _accessTokenRefreshTimer;
   bool _realtimeConnecting = false;
   int _realtimeLastSequence = 0;
   Duration _realtimeRetryDelay = const Duration(seconds: 1);
@@ -252,7 +262,12 @@ class RunflareClient {
     final raw = await _storage.read(key: _sessionKey);
     if (raw != null && raw.isNotEmpty) {
       try {
-        final saved = Session.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        final saved = Session.fromJson(
+          jsonDecode(raw) as Map<String, dynamic>,
+          // Legacy stored sessions did not persist their issue time. Refresh
+          // them immediately rather than risk using an already-expired token.
+          fallbackIssuedAt: DateTime.fromMillisecondsSinceEpoch(0),
+        );
         if (saved.accessToken.isEmpty || saved.refreshToken.isEmpty) {
           await _clearSession();
         } else {
@@ -270,6 +285,7 @@ class RunflareClient {
             }
             // Keep the stored session for network/temporary server failures.
           }
+          _scheduleAccessTokenRefresh();
         }
       } catch (_) {
         await _clearSession();
@@ -308,11 +324,12 @@ class RunflareClient {
   }) async {
     final uri = Uri.parse('${runflareApiUrl.replaceFirst(RegExp(r'/+$'), '')}$path')
         .replace(queryParameters: query);
+    final requestAccessToken = authenticated ? _session?.accessToken : null;
     final headers = <String, String>{
       'Accept': 'application/json',
       if (body != null) 'Content-Type': 'application/json',
-      if (authenticated && _session != null)
-        'Authorization': 'Bearer ${_session!.accessToken}',
+      if (requestAccessToken != null)
+        'Authorization': 'Bearer $requestAccessToken',
       if (idempotencyKey != null && idempotencyKey.isNotEmpty)
         'Idempotency-Key': idempotencyKey,
     };
@@ -345,6 +362,19 @@ class RunflareClient {
         retryUnauthorized &&
         _session != null &&
         path != '/auth/refresh') {
+      // Another request may already have refreshed the token while this
+      // response was in flight. Reuse that token instead of rotating again.
+      if (_session!.accessToken != requestAccessToken) {
+        return _request(
+          method,
+          path,
+          body: body,
+          query: query,
+          authenticated: authenticated,
+          idempotencyKey: idempotencyKey,
+          retryUnauthorized: false,
+        );
+      }
       final refreshed = await auth.refreshSession(emitEvent: true);
       if (refreshed != null) {
         return _request(
@@ -395,7 +425,34 @@ class RunflareClient {
     }
   }
 
+  void _scheduleAccessTokenRefresh({Duration? retryAfter}) {
+    _accessTokenRefreshTimer?.cancel();
+    final current = _session;
+    if (current == null) return;
+
+    final issuedAt = current.issuedAt ?? DateTime.now();
+    final expiresAt = issuedAt.add(Duration(seconds: current.expiresIn));
+    final untilRefresh = retryAfter ??
+        expiresAt.difference(DateTime.now()) - const Duration(seconds: 60);
+    final delay = untilRefresh.isNegative ? Duration.zero : untilRefresh;
+    _accessTokenRefreshTimer = Timer(delay, () async {
+      if (_session == null) return;
+      try {
+        await auth.refreshSession(emitEvent: true);
+      } catch (error) {
+        // A temporary network/server failure must not destroy a valid refresh
+        // session. Retry shortly; a 401 response still triggers refresh inline.
+        debugPrint('[Runflare][AUTH] scheduled token refresh failed: $error');
+        if (_session != null) {
+          _scheduleAccessTokenRefresh(retryAfter: const Duration(seconds: 30));
+        }
+      }
+    });
+  }
+
   Future<void> _clearSession() async {
+    _accessTokenRefreshTimer?.cancel();
+    _accessTokenRefreshTimer = null;
     _session = null;
     _realtimeLastSequence = 0;
     _stopRealtimeConnection();
@@ -406,6 +463,8 @@ class RunflareClient {
     final hadSession = _session != null;
     _session = value;
     if (value == null) {
+      _accessTokenRefreshTimer?.cancel();
+      _accessTokenRefreshTimer = null;
       _realtimeLastSequence = 0;
       _stopRealtimeConnection();
     } else if (!hadSession) {
@@ -413,6 +472,7 @@ class RunflareClient {
       _realtimeLastSequence = 0;
     }
     await _persistSession();
+    if (value != null) _scheduleAccessTokenRefresh();
     auth.emit(event);
     if (!hadSession && value != null) _ensureRealtimeConnection();
   }
@@ -1079,6 +1139,7 @@ class RunflareClient {
     for (final channel in _channels.toList()) {
       await channel.unsubscribe();
     }
+    _accessTokenRefreshTimer?.cancel();
     _stopRealtimeConnection();
     _http.close();
     await auth.dispose();
@@ -1091,6 +1152,7 @@ class RunflareAuth {
   final RunflareClient _client;
   final StreamController<AuthState> _controller =
       StreamController<AuthState>.broadcast();
+  Future<AuthResponse?>? _refreshFuture;
 
   Session? get currentSession => _client._session;
   RunflareUser? get currentUser => _client._session?.user;
@@ -1145,10 +1207,23 @@ class RunflareAuth {
     }
   }
 
-  Future<AuthResponse?> refreshSession({bool emitEvent = false}) async {
+  Future<AuthResponse?> refreshSession({bool emitEvent = false}) {
+    final activeRefresh = _refreshFuture;
+    if (activeRefresh != null) return activeRefresh;
+
+    late final Future<AuthResponse?> refresh;
+    refresh = _performRefreshSession(emitEvent: emitEvent).whenComplete(() {
+      if (identical(_refreshFuture, refresh)) _refreshFuture = null;
+    });
+    _refreshFuture = refresh;
+    return refresh;
+  }
+
+  Future<AuthResponse?> _performRefreshSession({required bool emitEvent}) async {
     final current = _client._session;
     if (current == null || current.refreshToken.isEmpty) {
       await _client._clearSession();
+      if (emitEvent) emit(AuthChangeEvent.signedOut);
       return null;
     }
     try {
@@ -1159,16 +1234,28 @@ class RunflareAuth {
         retryUnauthorized: false,
         body: {'refreshToken': current.refreshToken},
       );
+      // Do not let a late refresh overwrite a newer login/session.
+      if (_client._session?.refreshToken != current.refreshToken) {
+        final active = _client._session;
+        return active == null ? null : AuthResponse(session: active, user: active.user);
+      }
       final session = Session.fromJson(_client._mapOf(response));
       await _client._setSession(
         session,
         emitEvent ? AuthChangeEvent.tokenRefreshed : AuthChangeEvent.initialSession,
       );
       return AuthResponse(session: session, user: session.user);
-    } on RunflareApiException {
-      await _client._clearSession();
-      if (emitEvent) emit(AuthChangeEvent.signedOut);
-      return null;
+    } on RunflareApiException catch (e) {
+      // Only an explicit authentication rejection proves that the refresh
+      // token is invalid. Keep the session on network errors and 5xx responses.
+      if (e.statusCode == 401) {
+        if (_client._session?.refreshToken == current.refreshToken) {
+          await _client._clearSession();
+        }
+        if (emitEvent) emit(AuthChangeEvent.signedOut);
+        return null;
+      }
+      rethrow;
     }
   }
 
