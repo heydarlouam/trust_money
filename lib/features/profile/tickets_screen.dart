@@ -43,7 +43,7 @@ class _TicketsScreenState extends State<TicketsScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = friendlySupabaseError(e, fallback: 'Failed to load tickets');
+        _error = friendlyApiError(e, fallback: 'Failed to load tickets');
         _loading = false;
       });
     }
@@ -254,7 +254,7 @@ class _NewTicketSheetState extends State<_NewTicketSheet> {
       if (mounted) {
         showTopToast(
           context,
-          friendlySupabaseError(e, fallback: 'Failed to create ticket'),
+          friendlyApiError(e, fallback: 'Failed to create ticket'),
         );
       }
     } finally {
