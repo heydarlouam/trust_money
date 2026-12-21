@@ -88,7 +88,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _loading = false;
       });
     } catch (e) {
-      debugPrint('Error loading orders: $e');
+      // Non-Runflare diagnostic logging disabled.
       setState(() => _loading = false);
     }
   }
