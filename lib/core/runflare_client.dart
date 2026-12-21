@@ -747,7 +747,7 @@ class RunflareClient {
         'take_profit': item['takeProfit'],
         'stop_loss': item['stopLoss'],
         'status': 'open',
-        'pnl': item['profit'],
+        'pnl': item['netProfit'] ?? item['profit'],
         'commission': item['commissionRemaining'] ?? 0,
         'leverage': item['leverage'] ?? 300,
         'margin': item['margin'] ?? 0,
