@@ -1036,7 +1036,6 @@ class RunflareQueryBuilder implements Future<dynamic> {
     return null;
   }
 
-  @override
   Future<dynamic> asFuture() => _client._executeQuery(this);
 
   @override
@@ -1203,6 +1202,22 @@ class RunflareRealtimeChannel {
     _subscriptions.clear();
     _started = false;
   }
+}
+
+class _RealtimeSubscription {
+  _RealtimeSubscription({
+    required this.event,
+    required this.table,
+    required this.filter,
+    required this.callback,
+  });
+
+  final RealtimeEvent event;
+  final String table;
+  final RealtimeFilter? filter;
+  final RealtimeCallback callback;
+  Map<String, Map<String, dynamic>> snapshot = {};
+  bool hasSnapshot = false;
 }
 
 typedef RealtimeChannel = RunflareRealtimeChannel;
