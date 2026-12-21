@@ -70,6 +70,7 @@ class _TradingScreenState extends State<TradingScreen> {
     'XAGUSD': 5000,
     'XAUUSD': 100,
   };
+  final Set<String> _historyCandleExpansionAttempted = {};
   // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
   RealtimeChannel? _profileChannel;
   RealtimeChannel? _ordersRealtimeChannel;
@@ -663,8 +664,47 @@ class _TradingScreenState extends State<TradingScreen> {
       setState(() {
         _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
       });
+      await _ensureHistoryCandlesLoaded();
     } catch (e) {
       // Runflare request failures are logged centrally by RunflareClient.
+    }
+  }
+
+  /// Load older candles when closed trades predate the initial 500-bar window.
+  /// This keeps historical entry/exit markers anchored to real candles rather
+  /// than dropping them because their timestamps are outside the loaded data.
+  Future<void> _ensureHistoryCandlesLoaded() async {
+    if (_bars.isEmpty) return;
+    final symbol = selection.asset.symbol;
+    final history = _myOrders.where(
+      (o) => o.symbol == symbol && o.status == 'closed' && o.createdAt != null,
+    );
+    if (history.isEmpty) return;
+    final oldestEntry = history
+        .map((o) => o.createdAt!.toUtc().millisecondsSinceEpoch ~/ 1000)
+        .reduce(math.min);
+    if (oldestEntry >= _bars.first.time.toInt()) return;
+
+    final key = '$symbol|$_intervalLabel';
+    if (!_historyCandleExpansionAttempted.add(key)) return;
+
+    try {
+      final data = await BiquoteService.fetchCandles(
+        symbol: symbol,
+        interval: _intervalLabel,
+        limit: 5000,
+      );
+      if (!mounted || symbol != selection.asset.symbol || data.bars.isEmpty) {
+        return;
+      }
+      if (data.bars.first.time >= _bars.first.time) return;
+      _bars
+        ..clear()
+        ..addAll(data.bars);
+      _pushAll();
+      _renderOrdersOnChart();
+    } catch (_) {
+      // Keep the existing chart usable if the extended candle request fails.
     }
   }
 
