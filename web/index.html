@@ -3,16 +3,7 @@
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
+    href value below to reflect the base path provided to flutter build.
   -->
   <base href="$FLUTTER_BASE_HREF">
 
@@ -41,15 +32,13 @@
         var conn = new signalR.HubConnectionBuilder()
           .withUrl('https://biquote.io/hubs/tick', {
             withCredentials: false,
-            transports: signalR.HttpTransportType.WebSockets,
-            logger: console,
-            logMessageContent: true
+            transports: signalR.HttpTransportType.WebSockets
           })
+          .configureLogging(signalR.LogLevel.None)
           .withAutomaticReconnect()
           .build();
         window.__trustMoneySignalR.current = conn;
-        // نرمال‌سازی: گاهی interop سمت Dart یک لایه اضافه می‌سازد
-        // ([[["SYM"]]] به‌جای [["SYM"]]). تا سطح درست باز می‌کنیم.
+        // نرمال‌سازی آرگومان‌های Subscribe/Unsubscribe برای JS interop.
         var origInvoke = conn.invoke.bind(conn);
         conn.invoke = function (name) {
           var args = Array.prototype.slice.call(arguments, 1);
@@ -63,8 +52,7 @@
         };
         return conn;
       },
-      // هوک صرفاً برای تست دستی/تشخیصی: بستن اتصال فعلی تا
-      // باAutomaticReconnect دوباره وصل شود.
+      // هوک تشخیصی برای قطع اتصال فعلی.
       stopConnection: function () {
         if (window.__trustMoneySignalR.current) {
           return window.__trustMoneySignalR.current.stop();
@@ -140,7 +128,7 @@
   </div>
   <script src="flutter_bootstrap.js" async></script>
   <script>
-    // تایپ متوالی شعارها (مشابه اسپلش قبلی Flutter)
+    // تایپ متوالی شعارها
     (function () {
       var slogans = [
         'Trade Smarter, Faster, Safer',
