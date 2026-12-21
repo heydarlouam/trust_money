@@ -52,7 +52,7 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = friendlySupabaseError(e, fallback: 'Failed to load wallets');
+        _error = friendlyApiError(e, fallback: 'Failed to load wallets');
         _loading = false;
       });
     }
@@ -136,7 +136,7 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
       if (mounted) {
         showTopToast(
           context,
-          friendlySupabaseError(
+          friendlyApiError(
             e,
             fallback: 'Failed to submit withdrawal request',
           ),
