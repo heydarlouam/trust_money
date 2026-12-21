@@ -1,8 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:trust_money/core/runflare_client.dart';
-
 import 'package:trust_money/core/supabase_client.dart';
 
 /// Feature-level state for the signed-in user's own profile row.
@@ -78,7 +76,7 @@ class ProfileProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Persists the new display name via the existing Supabase calls.
+  /// Persists the new display name via the Runflare API.
   Future<void> saveName(String newName) async {
     if (newName.isEmpty) {
       _error = 'Name cannot be empty.';
@@ -91,10 +89,6 @@ class ProfileProvider extends ChangeNotifier {
     notifyListeners();
     try {
       final user = supabase.auth.currentUser!;
-      await supabase
-          .from('profiles')
-          .update({'full_name': newName})
-          .eq('id', user.id);
       await supabase.auth.updateUser(
         UserAttributes(data: {'full_name': newName}),
       );
