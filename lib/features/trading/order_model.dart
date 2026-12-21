@@ -99,9 +99,10 @@ class OrderModel {
       leverage: leverage,
       margin: margin,
       createdAt: _parseDate(json['created_at'] ?? json['createdAt']),
+      // Only accept an explicit execution/open timestamp here. created_at
+      // is order submission time and can be earlier than a pending fill.
       openedAt: _parseDate(
-        json['openTime'] ?? json['open_time'] ?? json['opened_at'] ??
-        json['openedAt'] ?? json['created_at'] ?? json['createdAt'],
+        json['openTime'] ?? json['open_time'] ?? json['opened_at'] ?? json['openedAt'],
       ),
       closedAt: _parseDate(
         json['closeTime'] ?? json['close_time'] ?? json['closed_at'] ?? json['closedAt'],
