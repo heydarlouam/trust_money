@@ -693,7 +693,7 @@ class _TradingScreenState extends State<TradingScreen> {
       showAxisLabels: false,
       formatQuantity: (_) => '',
       formatPnl: (pnl) =>
-          '${pnl >= 0 ? '+' : '−'}\$ ${pnl.abs().toStringAsFixed(2)}',
+          '${pnl >= 0 ? '+' : '−'}\${pnl.abs().toStringAsFixed(2)}',
     );
     _openTradeLines!.clear();
 
