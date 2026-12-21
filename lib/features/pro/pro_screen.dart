@@ -109,7 +109,7 @@ class ProScreenState extends State<ProScreen> {
       _subscribedSymbol = sym;
       await _stream.subscribe([sym]);
     } catch (e) {
-      debugPrint('Pro stream failed: $e');
+      // Non-Runflare diagnostic logging disabled.
     }
   }
 
