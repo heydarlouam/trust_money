@@ -64,6 +64,7 @@ class _TradingScreenState extends State<TradingScreen> {
   // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
   RealtimeChannel? _profileChannel;
   StreamSubscription<AuthState>? _authSub;
+  bool _hasAuthedLoads = false;
 
   num? _hoveredTime;
 
@@ -168,25 +169,37 @@ class _TradingScreenState extends State<TradingScreen> {
   /// رویداد ورود می‌مانیم تا بلافاصله بعد از ورود اجرا شوند (و قبل از ورود
   /// هیچ درخواستی به Supabase ارسال نمی‌شود).
   void _startAuthedLoads() {
-    final signedIn = runflare.auth.currentSession != null;
+    _hasAuthedLoads = runflare.auth.currentSession != null;
     _authSub?.cancel();
     _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       final hasSession = auth.session != null;
-      if (hasSession && !signedIn && mounted) {
-        _loadInstrumentSpecsFromSupabase();
-        _loadBalance();
-        _setupProfileRealtime();
-        _loadOrdersForChart().then((_) {
-          if (mounted) _renderOrdersOnChart();
-        });
+      if (hasSession == _hasAuthedLoads) return;
+      _hasAuthedLoads = hasSession;
+      if (!hasSession) {
+        final channel = _profileChannel;
+        _profileChannel = null;
+        if (channel != null) unawaited(runflare.removeChannel(channel));
+        _balance = null;
+        _liquidated = false;
+        _myOrders = [];
+        if (mounted) setState(() {});
+        return;
       }
+      if (!mounted) return;
+      _loadInstrumentSpecsFromSupabase();
+      _loadBalance();
+      _setupProfileRealtime();
+      _loadOrdersForChart().then((_) {
+        if (mounted) _renderOrdersOnChart();
+      });
     });
-    if (!signedIn) return;
+    if (!_hasAuthedLoads) return;
     _loadBalance();
     _setupProfileRealtime();
   }
 
   Future<void> _loadBalance() async {
+    if (runflare.auth.currentSession == null) return;
     final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
@@ -209,7 +222,8 @@ class _TradingScreenState extends State<TradingScreen> {
   void _setupProfileRealtime() {
     final user = runflare.auth.currentUser;
     if (user == null) return;
-    _profileChannel?.unsubscribe();
+    final previous = _profileChannel;
+    if (previous != null) unawaited(runflare.removeChannel(previous));
     _profileChannel = runflare
         .channel('profile-balance-${user.id}')
         .onTableChanges(
@@ -542,7 +556,9 @@ class _TradingScreenState extends State<TradingScreen> {
   }
 
   Future<void> _onHeartbeat() async {
-    if (_loading || _bars.isEmpty) return;
+    if (runflare.auth.currentSession == null || _loading || _bars.isEmpty) {
+      return;
+    }
     // فقط تازه‌سازی قیمت‌ها و UI — هیچ منطق اجرایی (fill/TP-SL/
     // liquidation/PnL) در Flutter نیست؛ موتور Python مسئول همه است.
     await _loadBalance();
@@ -604,6 +620,7 @@ class _TradingScreenState extends State<TradingScreen> {
 
   /// بارگذاری سفارش‌های کاربر برای نمایش روی چارت
   Future<void> _loadOrdersForChart() async {
+    if (runflare.auth.currentSession == null) return;
     final user = runflare.auth.currentUser;
     if (user == null) return;
     try {
@@ -875,7 +892,11 @@ class _TradingScreenState extends State<TradingScreen> {
     _timer?.cancel();
     _tickSub?.cancel();
     _authSub?.cancel();
-    _profileChannel?.unsubscribe();
+    final profileChannel = _profileChannel;
+    _profileChannel = null;
+    if (profileChannel != null) {
+      unawaited(runflare.removeChannel(profileChannel));
+    }
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     _chart.dispose();
