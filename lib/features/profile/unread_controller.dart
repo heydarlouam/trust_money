@@ -60,8 +60,8 @@ class UnreadController extends ChangeNotifier {
   void _subscribe() {
     try {
       final channel = runflare.channel('unread-ticket-messages');
-      channel.onPostgresChanges(
-        event: PostgresChangeEvent.insert,
+      channel.onTableChanges(
+        event: RealtimeEvent.insert,
         schema: 'public',
         table: 'ticket_messages',
         callback: (payload) {
