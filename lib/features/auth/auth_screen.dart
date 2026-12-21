@@ -104,22 +104,29 @@ class _AuthPageState extends State<AuthPage> {
   String _mapAuthError(AuthException e) {
     final code = e.code?.toLowerCase() ?? '';
     final message = e.message.toLowerCase();
-    if (e.statusCode == '429' ||
+    if (e.statusCode == 429 ||
         message.contains('too many') ||
         message.contains('rate limit')) {
       return 'Too many attempts. Please try again later.';
     }
     if (code == 'user_already_exists' ||
+        message.contains('email_already_registered') ||
         message.contains('already registered')) {
       return 'An account with this email already exists.';
     }
-    if (code == 'weak_password' || message.contains('password')) {
+    if (code == 'weak_password' ||
+        message.contains('password_must_be') ||
+        message.contains('password')) {
       return 'Password is too weak.';
     }
-    if (code == 'email_address_invalid' || message.contains('email address')) {
+    if (code == 'email_address_invalid' ||
+        message.contains('invalid_email') ||
+        message.contains('email address')) {
       return 'The email address is invalid.';
     }
-    if (code == 'invalid_credentials' || message.contains('invalid login')) {
+    if (code == 'invalid_credentials' ||
+        message.contains('invalid_email_or_password') ||
+        message.contains('invalid login')) {
       return 'Invalid email or password.';
     }
     if (code == 'email_not_confirmed' || message.contains('not confirmed')) {
