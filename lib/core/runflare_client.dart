@@ -777,24 +777,24 @@ class RunflareClient {
       };
 
   Map<String, dynamic> _closedTradeAsOrder(Map<String, dynamic> item) => {
-        'id': item['id'],
+        'id': item['id'] ?? item['deal_id'],
         'user_id': auth.currentUser?.id ?? '',
         'symbol': item['symbol'],
         'side': item['side'],
         'order_type': 'market',
-        'size': item['volume'],
-        'entry_price': item['openPrice'],
+        'size': item['volume'] ?? item['size'],
+        'entry_price': item['openPrice'] ?? item['entry_price'],
         'pending_price': null,
-        'closed_price': item['closePrice'],
+        'closed_price': item['closePrice'] ?? item['exit_price'],
         'take_profit': null,
         'stop_loss': null,
         'status': 'closed',
-        'pnl': item['profit'],
+        'pnl': item['netProfit'] ?? item['net_profit'] ?? item['profit'] ?? item['realized_profit'],
         'commission': item['commission'] ?? 0,
         'leverage': 300,
         'margin': 0,
-        'created_at': item['openTime'],
-        'closed_at': item['closeTime'],
+        'created_at': item['openTime'] ?? item['opened_at'] ?? item['open_time'],
+        'closed_at': item['closeTime'] ?? item['closed_at'] ?? item['close_time'],
       };
 
   Future<dynamic> _executeQuery(RunflareQueryBuilder query) async {
