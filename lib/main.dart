@@ -1,20 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/core/theme.dart';
 import 'package:trust_money/features/home/home_screen.dart';
 import 'package:trust_money/features/profile/unread_controller.dart';
 
 // ============================================================
-// ۱. مقداردهی اولیه Supabase
+// ۱. مقداردهی اولیه Runflare API
 // ============================================================
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Supabase.initialize(
-    url: 'https://qbnwvshmbulwznxifmpe.supabase.co',
-    publishableKey: 'sb_publishable_77kaIpI7ern3_Nir1u8k1g_M7T6kmUo',
-  );
+  await RunflareClient.instance.initialize();
   runApp(const MyApp());
 }
 
