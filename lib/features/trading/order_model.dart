@@ -49,6 +49,9 @@ class OrderModel {
   /// نیست (fallback فقط برای جلوگیری از crash است، نه زمان واقعی).
   final DateTime? createdAt;
 
+  /// زمان اجرای واقعی ورود به پوزیشن؛ برای تاریخچه نمودار.
+  final DateTime? openedAt;
+
   final DateTime? closedAt;
 
   OrderModel({
@@ -69,6 +72,7 @@ class OrderModel {
     this.leverage = 1,
     this.margin = 0,
     this.createdAt,
+    this.openedAt,
     this.closedAt,
   });
 
@@ -129,7 +133,19 @@ class OrderModel {
       leverage: leverage,
       margin: margin,
       createdAt: _parseDate(json['created_at']),
-      closedAt: _parseDate(json['closed_at']),
+      openedAt: _parseDate(
+        json['openTime'] ??
+            json['open_time'] ??
+            json['opened_at'] ??
+            json['openedAt'] ??
+            json['opened_at_utc'],
+      ),
+      closedAt: _parseDate(
+        json['closeTime'] ??
+            json['close_time'] ??
+            json['closed_at'] ??
+            json['closedAt'],
+      ),
     );
   }
 }
