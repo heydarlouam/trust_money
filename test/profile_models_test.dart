@@ -50,7 +50,7 @@ void main() {
   group('friendlyApiError', () {
     test('returns PostgrestException message verbatim', () {
       final e = RunflareApiException(
-        message: 'duplicate key value violates unique constraint',
+        'duplicate key value violates unique constraint',
         code: '23505',
       );
       expect(friendlyApiError(e), e.message);
