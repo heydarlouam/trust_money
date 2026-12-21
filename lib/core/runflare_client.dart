@@ -680,26 +680,16 @@ class RunflareClient {
 
   Future<void> _insertTransaction(Map<String, dynamic> values) async {
     final type = values['type']?.toString();
-    final currency = values['currency']?.toString().toUpperCase();
-    final network = values['network']?.toString();
-    final walletsResponse = (await _request('GET', '/wallets') as Map)
-        .cast<String, dynamic>();
-    final wallets = (walletsResponse['wallets'] as List? ?? const [])
-        .map((x) => (x as Map).cast<String, dynamic>());
-    final wallet = wallets.firstWhere(
-      (w) =>
-          w['currency']?.toString().toUpperCase() == currency &&
-          w['network']?.toString() == network,
-      orElse: () => throw const RunflareApiException(
-        'No active wallet matches the selected currency and network.',
-      ),
-    );
+    final walletId = values['wallet_id']?.toString();
+    if (walletId == null || walletId.isEmpty) {
+      throw const RunflareApiException('A wallet must be selected.');
+    }
     final isDeposit = type == 'deposit';
     await _request(
       'POST',
       isDeposit ? '/transactions/deposit' : '/transactions/withdrawal',
       body: {
-        'wallet_id': wallet['id'],
+        'wallet_id': walletId,
         'amount': values['amount']?.toString(),
         if (!isDeposit)
           'destination_address': values['destination_address'],
