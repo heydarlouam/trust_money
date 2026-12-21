@@ -102,16 +102,27 @@ class OrderModel {
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
     final size = parseApiDouble(json['size']) ?? 0.0;
-    final entryPrice = parseApiDouble(json['entry_price']);
+    final entryPrice = parseApiDouble(
+      json['entry_price'] ?? json['openPrice'] ?? json['open_price'],
+    );
     final pendingPrice = parseApiDouble(json['pending_price']);
     // اولویت فعلی مدل: closed_price؛ در نبود آن، exit_price.
     final exitPrice =
         parseApiDouble(json['closed_price']) ??
-        parseApiDouble(json['exit_price']);
+        parseApiDouble(json['exit_price']) ??
+        parseApiDouble(json['closePrice']) ??
+        parseApiDouble(json['close_price']);
     final takeProfit = parseApiDouble(json['take_profit']);
     final stopLoss = parseApiDouble(json['stop_loss']);
-    final pnl = parseApiDouble(json['pnl']);
-    final commission = parseApiDouble(json['commission']) ?? 0.0;
+    final pnl = parseApiDouble(
+      json['pnl'] ??
+          json['netProfit'] ??
+          json['net_profit'] ??
+          json['profit'] ??
+          json['realized_profit'],
+    );
+    final commission =
+        parseApiDouble(json['commission'] ?? json['commissionRemaining']) ?? 0.0;
     final leverage = parseApiInt(json['leverage']) ?? 1;
     final margin = parseApiDouble(json['margin']) ?? 0.0;
 
