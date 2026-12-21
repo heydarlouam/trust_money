@@ -38,7 +38,6 @@ class ProfileProvider extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      final user = runflare.auth.currentUser;
       if (user == null) return;
       final data = await runflare
           .from('profiles')
