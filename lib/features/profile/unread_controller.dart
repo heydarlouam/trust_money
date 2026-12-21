@@ -18,6 +18,7 @@ class UnreadController extends ChangeNotifier {
   static final UnreadController instance = UnreadController._();
 
   bool _initialized = false;
+  int _generation = 0;
   int _total = 0;
   final Map<String, int> _perTicket = {};
   String? _activeChatTicketId;
@@ -34,11 +35,30 @@ class UnreadController extends ChangeNotifier {
 
   /// Fetches counts and subscribes to Realtime once.
   Future<void> initialize() async {
+    if (runflare.auth.currentSession == null) return;
+    final generation = _generation;
     await refresh();
-    if (!_initialized) {
-      _initialized = true;
-      _subscribe();
+    if (generation != _generation ||
+        runflare.auth.currentSession == null ||
+        _initialized) {
+      return;
     }
+    _initialized = true;
+    _subscribe();
+  }
+
+  /// Stops protected polling and clears user-scoped unread state on sign-out.
+  void resetForSignOut() {
+    _generation++;
+    _initialized = false;
+    final channel = _channel;
+    _channel = null;
+    if (channel != null) unawaited(runflare.removeChannel(channel));
+    _total = 0;
+    _perTicket.clear();
+    _notifiedIds.clear();
+    _activeChatTicketId = null;
+    notifyListeners();
   }
 
   void setActiveChat(String? ticketId) {
@@ -46,8 +66,14 @@ class UnreadController extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
+    if (runflare.auth.currentSession == null) return;
+    final generation = _generation;
     try {
       final counts = await fetchUnreadCounts();
+      if (generation != _generation ||
+          runflare.auth.currentSession == null) {
+        return;
+      }
       _total = counts.total;
       _perTicket.clear();
       _perTicket.addAll(counts.perTicket);
@@ -58,6 +84,7 @@ class UnreadController extends ChangeNotifier {
   }
 
   void _subscribe() {
+    if (runflare.auth.currentSession == null || _channel != null) return;
     try {
       final channel = runflare.channel('unread-ticket-messages');
       channel.onTableChanges(
