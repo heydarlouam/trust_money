@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/core/app_toast.dart';
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/features/auth/auth_screen.dart';
 import 'package:trust_money/features/history/history_screen.dart';
 import 'package:trust_money/features/positions/positions_screen.dart';
@@ -30,9 +29,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _loggedIn = supabase.auth.currentSession != null;
+    _loggedIn = runflare.auth.currentSession != null;
     if (_loggedIn) _initUnread();
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+    _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       final loggedIn = auth.session != null;
       if (loggedIn == _loggedIn) return;
       setState(() {
@@ -49,7 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _initUnread() async {
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
     if (user == null) return;
     if (!mounted) return;
     _unread.onIncomingMessage = _showIncomingNotification;
