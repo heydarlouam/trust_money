@@ -435,8 +435,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ])),
           ]),
         ),
-      ),
-    );
+      )
+    ;
   }
 
   Widget _orderCard(OrderModel o, Color upColor, Color downColor) {
