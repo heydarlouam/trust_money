@@ -675,9 +675,25 @@ class _TradingScreenState extends State<TradingScreen> {
     try {
       final res = await runflare.rpc('get_orders', params: {'p_status': null});
       if (!mounted) return;
-      setState(() {
-        _myOrders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
-      });
+      final rawOrders = res as List;
+      final parsedOrders = rawOrders
+          .map((e) => OrderModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      final closedOrders = parsedOrders.where((o) => o.status == 'closed').toList();
+      debugPrint(
+        '[TRADE_HISTORY][LOAD] symbol=${selection.asset.symbol} '
+        'rawCount=${rawOrders.length} parsedCount=${parsedOrders.length} '
+        'closedCount=${closedOrders.length}',
+      );
+      for (final o in closedOrders.take(30)) {
+        debugPrint(
+          '[TRADE_HISTORY][ORDER] id=${o.id} symbol=${o.symbol} side=${o.side} '
+          'status=${o.status} entry=${o.entryPrice} exit=${o.exitPrice} '
+          'opened=${o.createdAt?.toIso8601String()} '
+          'closed=${o.closedAt?.toIso8601String()} pnl=${o.pnl}',
+        );
+      }
+      setState(() => _myOrders = parsedOrders);
       await _ensureHistoryCandlesLoaded();
     } catch (e) {
       // Runflare request failures are logged centrally by RunflareClient.
@@ -740,6 +756,18 @@ class _TradingScreenState extends State<TradingScreen> {
     final symbol = selection.asset.symbol;
     final chartFirstTime = _bars.first.time.toInt();
     final chartLastTime = _bars.last.time.toInt();
+    debugPrint(
+      '[TRADE_HISTORY][CHART] symbol=$symbol bars=${_bars.length} '
+      'range=${DateTime.fromMillisecondsSinceEpoch(chartFirstTime * 1000, isUtc: true).toIso8601String()}'
+      '..${DateTime.fromMillisecondsSinceEpoch(chartLastTime * 1000, isUtc: true).toIso8601String()} '
+      'orders=${_myOrders.length}',
+    );
+    final symbolOrders = _myOrders.where((o) => o.symbol.toUpperCase() == symbol.toUpperCase()).toList();
+    debugPrint(
+      '[TRADE_HISTORY][FILTER] selected=$symbol matchingSymbol=${symbolOrders.length} '
+      'closed=${symbolOrders.where((o) => o.status == 'closed').length} '
+      'open=${symbolOrders.where((o) => o.status == 'open').length}',
+    );
     final openOrders = _myOrders
         .where((o) => o.symbol == symbol && o.status == 'open')
         .toList();
@@ -822,10 +850,16 @@ class _TradingScreenState extends State<TradingScreen> {
 
     // نقاط ورود/خروج و اتصال خط‌چین برای معاملات بسته‌شده.
     final segments = <TradeHistorySegment>[];
-    for (final o in _myOrders.where((o) => o.symbol == symbol)) {
+    for (final o in symbolOrders) {
       final entryPrice = o.entryPrice;
       final createdAt = o.createdAt;
-      if (entryPrice == null || createdAt == null) continue;
+      if (entryPrice == null || createdAt == null) {
+        debugPrint(
+          '[TRADE_HISTORY][SKIP] id=${o.id} reason=missing_entry '
+          'entryPrice=$entryPrice createdAt=$createdAt',
+        );
+        continue;
+      }
 
       final entryTimestamp = createdAt.toUtc().millisecondsSinceEpoch ~/ 1000;
       final isBuy = o.side == 'buy';
@@ -840,13 +874,21 @@ class _TradingScreenState extends State<TradingScreen> {
       // the nearest visible edge instead of silently hiding the position.
       // Closed trades are drawn only when their lifetime intersects the
       // currently loaded candle window.
+      if (!isOpen && (exitPrice == null || exitTimestamp == null)) {
+        debugPrint(
+          '[TRADE_HISTORY][SKIP] id=${o.id} reason=missing_exit '
+          'exitPrice=$exitPrice closedAt=$closedAt',
+        );
+        continue;
+      }
       if (!isOpen &&
           exitTimestamp != null &&
           (exitTimestamp < chartFirstTime || entryTimestamp > chartLastTime)) {
-        continue;
-      }
-      if (!isOpen && exitTimestamp != null && exitTimestamp > chartLastTime &&
-          entryTimestamp > chartLastTime) {
+        debugPrint(
+          '[TRADE_HISTORY][OUT_OF_RANGE] id=${o.id} '
+          'entryTs=$entryTimestamp exitTs=$exitTimestamp '
+          'chartFirst=$chartFirstTime chartLast=$chartLastTime',
+        );
         continue;
       }
       final entryTime = _nearestBarTime(
@@ -872,6 +914,10 @@ class _TradingScreenState extends State<TradingScreen> {
               color: (o.pnl ?? 0) >= 0 ? _up : _down,
             ),
           );
+          debugPrint(
+            '[TRADE_HISTORY][SEGMENT] id=${o.id} '
+            'entry=(${entryTime},$entryPrice) exit=(${exitTime},$exitPrice)',
+          );
         }
       } else if (isOpen) {
         segments.add(
@@ -889,6 +935,10 @@ class _TradingScreenState extends State<TradingScreen> {
     if (!_tradeHistoryOverlay!.isAttached) {
       _main.attachPrimitive(_tradeHistoryOverlay!);
     }
+    debugPrint(
+      '[TRADE_HISTORY][OVERLAY] symbol=$symbol segments=${segments.length} '
+      'attached=${_tradeHistoryOverlay!.isAttached}',
+    );
     _tradeHistoryOverlay!.setSegments(segments);
   }
 
