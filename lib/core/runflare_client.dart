@@ -200,17 +200,22 @@ class RunflareClient {
     if (raw != null && raw.isNotEmpty) {
       try {
         final saved = Session.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-        _session = saved;
-        try {
-          final identity = await _request('GET', '/auth/me');
-          final userJson = (identity['user'] as Map).cast<String, dynamic>();
-          _session = saved.copyWith(user: RunflareUser.fromJson(userJson));
-          await _persistSession();
-        } on PostgrestException catch (e) {
-          if (e.statusCode == 401) {
-            await auth.refreshSession();
-          } else {
-            rethrow;
+        if (saved.accessToken.isEmpty || saved.refreshToken.isEmpty) {
+          await _clearSession();
+        } else {
+          _session = saved;
+          try {
+            final identity = await _request('GET', '/auth/me');
+            final userJson = (identity['user'] as Map).cast<String, dynamic>();
+            _session = saved.copyWith(user: RunflareUser.fromJson(userJson));
+            await _persistSession();
+          } on PostgrestException catch (e) {
+            if (e.statusCode == 401) {
+              await auth.refreshSession();
+            } else if (e.statusCode != null && e.statusCode! < 500) {
+              await _clearSession();
+            }
+            // Keep the stored session for network/temporary server failures.
           }
         }
       } catch (_) {
