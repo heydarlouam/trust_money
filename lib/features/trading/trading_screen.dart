@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:trust_money/core/runflare_client.dart';
 import 'package:swm_chart/swm_chart.dart';
 
 import 'package:trust_money/core/app_toast.dart';
