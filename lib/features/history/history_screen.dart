@@ -61,8 +61,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   void _setupRealtime() {
     _realtimeChannel = runflare
         .channel('public:orders')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
+        .onTableChanges(
+          event: RealtimeEvent.all,
           schema: 'public',
           table: 'orders',
           callback: (payload) {
