@@ -38,6 +38,7 @@ class ProfileProvider extends ChangeNotifier {
       notifyListeners();
     }
     try {
+      final user = runflare.auth.currentUser;
       if (user == null) return;
       final data = await runflare
           .from('profiles')
@@ -87,7 +88,6 @@ class ProfileProvider extends ChangeNotifier {
     _successMessage = null;
     notifyListeners();
     try {
-      final user = runflare.auth.currentUser!;
       await runflare.auth.updateUser(
         UserAttributes(data: {'full_name': newName}),
       );
