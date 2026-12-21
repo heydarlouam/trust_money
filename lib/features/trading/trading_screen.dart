@@ -690,6 +690,7 @@ class _TradingScreenState extends State<TradingScreen> {
     // برچسب P/L در سمت چپ؛ مقدار حجم در محاسبه لحاظ می‌شود اما نمایش داده نمی‌شود.
     _openTradeLines ??= TradingLines(
       _main,
+      showAxisLabels: false,
       formatQuantity: (_) => '',
       formatPnl: (pnl) =>
           '${pnl >= 0 ? '+' : '−'}\$ ${pnl.abs().toStringAsFixed(2)}',
