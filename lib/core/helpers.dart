@@ -87,6 +87,9 @@ String? _friendlyTradingApiMessage(String raw) {
   if (message.contains('feed_subscription_unconfirmed:')) {
     return 'Live prices for this symbol are not available yet. Please try again shortly.';
   }
+  if (message.contains('quote_status_unavailable:')) {
+    return 'The market price could not be verified right now. Please try again shortly.';
+  }
   if (message.contains('market_state_unknown:')) {
     return 'The trading status of this market is not confirmed yet. Please try again shortly.';
   }
