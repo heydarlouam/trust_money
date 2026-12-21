@@ -2,7 +2,7 @@
 //
 // Library of pure functions used across `lib/features/**` so feature code stays
 // focused on its own domain.
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:trust_money/core/runflare_client.dart';
 
 String capitalize(String s) =>
     s.isEmpty ? s : s[0].toUpperCase() + s.substring(1).toLowerCase();
@@ -69,7 +69,7 @@ String fmtDateOnly(dynamic v) {
   return '${months[dt.month - 1]} ${dt.day}, ${dt.year}';
 }
 
-/// Converts raw Supabase errors into understandable user-facing messages.
+/// Converts Runflare API errors into understandable user-facing messages.
 String friendlySupabaseError(
   Object e, {
   String fallback = 'Something went wrong',
@@ -92,7 +92,7 @@ String friendlySupabaseError(
   return '$fallback.';
 }
 
-/// Maps known Supabase RPC errors to user-friendly messages.
+/// Maps known trading API errors to user-friendly messages.
 String orderErrorMessage(Object e, {String fallback = 'Error'}) {
   final s = e.toString();
   if (s.contains('Not authenticated')) return 'Please sign in to trade';
@@ -105,7 +105,7 @@ String orderErrorMessage(Object e, {String fallback = 'Error'}) {
   if (s.contains('Insufficient commission')) {
     return 'Insufficient balance for commission.';
   }
-  // The SQL functions raise 'Missing, invalid or stale quote for <symbol>'
+  // The trading API raises 'Missing, invalid or stale quote for <symbol>'
   // (place_order / get_fresh_market_quote / settle_order). The legacy
   // 'No market price' text is kept for older deployments.
   if (s.contains('No market price') ||
