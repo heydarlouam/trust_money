@@ -88,7 +88,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       _setupRealtimeOrders();
     }
     _timer = Timer.periodic(
-      const Duration(seconds: 6),
+      const Duration(seconds: 15),
       (_) => _refreshThrottled(),
     );
   }
