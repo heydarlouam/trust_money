@@ -87,10 +87,6 @@ class _PositionsScreenState extends State<PositionsScreen> {
       _loadInstruments();
       _setupRealtimeOrders();
     }
-    _timer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _refreshThrottled(),
-    );
   }
 
   /// بارگذاری اندازه قرارداد نمادها از جدول instruments برای محاسبه PnL
@@ -152,14 +148,6 @@ class _PositionsScreenState extends State<PositionsScreen> {
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     super.dispose();
-  }
-
-  void _refreshThrottled() {
-    final now = DateTime.now();
-    final last = _lastFetch;
-    if (last != null && now.difference(last).inSeconds < 5) return;
-    _lastFetch = now;
-    _refresh();
   }
 
   Future<void> _refresh() async {
