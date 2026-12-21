@@ -66,6 +66,11 @@ class _PositionsScreenState extends State<PositionsScreen> {
         _loadInstruments();
         _setupRealtimeOrders();
       } else {
+        final channel = _ordersChannel;
+        _ordersChannel = null;
+        if (channel != null) unawaited(runflare.removeChannel(channel));
+        unawaited(_tickSub?.cancel());
+        _tickSub = null;
         setState(() {
           _summary = null;
           _summaryError = null;
@@ -141,7 +146,9 @@ class _PositionsScreenState extends State<PositionsScreen> {
     _timer?.cancel();
     _tickSub?.cancel();
     _authSub?.cancel();
-    _ordersChannel?.unsubscribe();
+    final channel = _ordersChannel;
+    _ordersChannel = null;
+    if (channel != null) unawaited(runflare.removeChannel(channel));
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     super.dispose();
@@ -184,7 +191,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           _summaryError = null;
         });
       } else {
-        await _fallbackSummary(user.id);
+        await _fallbackSummary(user.id, generation);
       }
     } catch (e) {
       debugPrint('_loadSummary failed: $e');
@@ -195,7 +202,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           await _loadSummary(retried: true);
         }
       } else {
-        await _fallbackSummary(user.id);
+        await _fallbackSummary(user.id, generation);
         if (mounted) {
           setState(
             () => _summaryError =
@@ -211,7 +218,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
   /// Safety net: اگر get_account_summary در دسترس نباشد، مقادیر کش‌شدهٔ
   /// موتور را از ردیف profile می‌خوانیم. هیچ محاسبهٔ client-side انجام
   /// نمی‌شود — PnL/balance/margin مرجع موتور Python هستند.
-  Future<void> _fallbackSummary(String userId) async {
+  Future<void> _fallbackSummary(String userId, int generation) async {
     try {
       final prof = await runflare
           .from('profiles')
@@ -221,7 +228,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           )
           .eq('id', userId)
           .single();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(
         () => _summary = {
           'balance': prof['balance'],
@@ -234,7 +241,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       );
     } catch (e) {
       debugPrint('_fallbackSummary failed: $e');
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(
         () => _summary = {
           'balance': null,
