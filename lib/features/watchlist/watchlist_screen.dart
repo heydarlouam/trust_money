@@ -79,7 +79,7 @@ class _WatchlistShellState extends State<_WatchlistShell> {
       await _stream.connect();
       await _stream.subscribe(kAssets.map((a) => a.symbol).toList());
     } catch (e) {
-      debugPrint('Watchlist stream failed: $e');
+      // Non-Runflare diagnostic logging disabled.
     }
   }
 
