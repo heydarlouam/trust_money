@@ -5,7 +5,6 @@ import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/helpers.dart';
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/core/text_formatters.dart';
 import 'package:trust_money/core/theme.dart';
 import 'package:trust_money/features/trading/instrument_utils.dart';
@@ -28,8 +27,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
-    _loggedIn = supabase.auth.currentSession != null;
-    _authSub = supabase.auth.onAuthStateChange.listen((auth) {
+    _loggedIn = runflare.auth.currentSession != null;
+    _authSub = runflare.auth.onAuthStateChange.listen((auth) {
       if (!mounted) return;
       final hasSession = auth.session != null;
       if (hasSession == _loggedIn) return;
@@ -60,7 +59,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   void _setupRealtime() {
-    _realtimeChannel = supabase
+    _realtimeChannel = runflare
         .channel('public:orders')
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -74,7 +73,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _loadOrders() async {
-    if (supabase.auth.currentUser == null) {
+    if (runflare.auth.currentUser == null) {
       setState(() {
         _orders = [];
         _loading = false;
@@ -83,7 +82,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     setState(() => _loading = true);
     try {
-      final res = await supabase.rpc('get_orders', params: {'p_status': null});
+      final res = await runflare.rpc('get_orders', params: {'p_status': null});
       setState(() {
         _orders = (res as List).map((e) => OrderModel.fromJson(e)).toList();
         _loading = false;
@@ -115,7 +114,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
     if (confirmed == true) {
       try {
-        await supabase.rpc('close_order', params: {'p_order_id': order.id});
+        await runflare.rpc('close_order', params: {'p_order_id': order.id});
         if (mounted) {
           showTopToast(context, 'Close request sent to engine', ok: true);
         }
@@ -130,7 +129,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Future<void> _cancelOrder(OrderModel order) async {
     try {
-      await supabase.rpc('cancel_order', params: {'p_id': order.id});
+      await runflare.rpc('cancel_order', params: {'p_id': order.id});
       _loadOrders();
     } catch (e) {
       if (mounted) {
@@ -186,7 +185,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (confirmed == true) {
       try {
         // اصلاح نام پارامترها برای هماهنگی با تابع دیتابیس
-        await supabase.rpc(
+        await runflare.rpc(
           'edit_order',
           params: {
             'p_order_id': order.id,
