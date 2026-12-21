@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:trust_money/core/supabase_client.dart';
 
 /// Feature-level state for the signed-in user's own profile row.
 ///
@@ -38,9 +37,9 @@ class ProfileProvider extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      final user = supabase.auth.currentUser;
+      final user = runflare.auth.currentUser;
       if (user == null) return;
-      final data = await supabase
+      final data = await runflare
           .from('profiles')
           .select('id, full_name, balance, role, created_at')
           .eq('id', user.id)
@@ -88,8 +87,8 @@ class ProfileProvider extends ChangeNotifier {
     _successMessage = null;
     notifyListeners();
     try {
-      final user = supabase.auth.currentUser!;
-      await supabase.auth.updateUser(
+      final user = runflare.auth.currentUser!;
+      await runflare.auth.updateUser(
         UserAttributes(data: {'full_name': newName}),
       );
       _profile!['full_name'] = newName;
