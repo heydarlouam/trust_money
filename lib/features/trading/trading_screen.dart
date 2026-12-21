@@ -774,35 +774,38 @@ class _TradingScreenState extends State<TradingScreen> {
       if (entryPrice == null || createdAt == null) continue;
 
       final entryTimestamp = createdAt.toUtc().millisecondsSinceEpoch ~/ 1000;
-      if (entryTimestamp < chartFirstTime || entryTimestamp > chartLastTime) {
+      final isBuy = o.side == 'buy';
+      final isOpen = o.status == 'open';
+      final exitPrice = o.exitPrice;
+      final closedAt = o.closedAt;
+      final exitTimestamp = closedAt?.toUtc().millisecondsSinceEpoch == null
+          ? null
+          : closedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
+
+      // A position can be opened between candle updates, so its timestamp
+      // may be slightly newer than the last loaded bar. Keep its marker on
+      // the nearest visible edge instead of silently hiding the position.
+      // Closed trades are drawn only when their lifetime intersects the
+      // currently loaded candle window.
+      if (!isOpen &&
+          exitTimestamp != null &&
+          (exitTimestamp < chartFirstTime || entryTimestamp > chartLastTime)) {
+        continue;
+      }
+      if (!isOpen && exitTimestamp != null && exitTimestamp > chartLastTime &&
+          entryTimestamp > chartLastTime) {
         continue;
       }
       final entryTime = _nearestBarTime(
-        entryTimestamp,
+        entryTimestamp.clamp(chartFirstTime, chartLastTime),
         chartFirstTime,
         chartLastTime,
       );
       if (entryTime == null) continue;
 
-      final isBuy = o.side == 'buy';
-      final isOpen = o.status == 'open';
-      final exitPrice = o.exitPrice;
-      final closedAt = o.closedAt;
-      if (!isOpen && exitPrice != null && closedAt != null) {
-        final exitTimestamp =
-            closedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
-        if (exitTimestamp < chartFirstTime || exitTimestamp > chartLastTime) {
-          segments.add(
-            TradeHistorySegment(
-              entryTime: entryTime,
-              entryPrice: entryPrice,
-              color: (o.pnl ?? 0) >= 0 ? _up : _down,
-            ),
-          );
-          continue;
-        }
+      if (!isOpen && exitPrice != null && exitTimestamp != null) {
         final exitTime = _nearestBarTime(
-          exitTimestamp,
+          exitTimestamp.clamp(chartFirstTime, chartLastTime),
           chartFirstTime,
           chartLastTime,
         );
