@@ -32,8 +32,16 @@ class BiquoteStreamWeb {
 
   _JsHubConnection? _connection;
   Future<void>? _connecting;
-  final StreamController<Map<String, dynamic>> _tickController =
+  StreamController<Map<String, dynamic>> _tickController =
       StreamController<Map<String, dynamic>>.broadcast();
+  bool _disposed = false;
+
+  void _ensureController() {
+    if (_tickController.isClosed) {
+      _tickController = StreamController<Map<String, dynamic>>.broadcast();
+    }
+    _disposed = false;
+  }
 
   /// نمادهای خواسته‌شده توسط کل اپ (union خواسته همه صفحات).
   final Set<String> _desired = {};
@@ -57,7 +65,10 @@ class BiquoteStreamWeb {
     return next;
   }
 
-  Stream<Map<String, dynamic>> get tickStream => _tickController.stream;
+  Stream<Map<String, dynamic>> get tickStream {
+    _ensureController();
+    return _tickController.stream;
+  }
   bool get isConnected => _isConnected;
 
   /// برقراری اتصال SignalR.
@@ -65,6 +76,8 @@ class BiquoteStreamWeb {
   /// هم‌زمان ایمن: اگر اتصالی در جریان باشد همان Future برگردانده می‌شود
   /// تا چند اتصال هم‌زمان ساخته نشود.
   Future<void> connect() async {
+    _ensureController();
+    if (_disposed) return;
     if (_isConnected) return;
     // اگر اتصالی وجود دارد (مثلاً در حال reconnect خودکار) اتصال جدید نساز.
     if (_connection != null) return;
@@ -129,7 +142,7 @@ class BiquoteStreamWeb {
                 debugPrint('BiquoteStreamWeb ticks ($total): $parts');
               }
             }
-            _tickController.add(map);
+            if (!_tickController.isClosed) _tickController.add(map);
           } else {
             debugPrint('BiquoteStreamWeb: unexpected tick payload: $obj');
           }
@@ -237,12 +250,22 @@ class BiquoteStreamWeb {
     });
   }
 
+  /// This service is app-scoped and shared by multiple screens. Disposing a
+  /// screen must not call this method; it is reserved for explicit app shutdown.
   Future<void> dispose() async {
-    await _connection?.stop().toDart;
-    _isConnected = false;
+    _disposed = true;
+    final connection = _connection;
     _connection = null;
-    if (!_tickController.isClosed) {
-      await _tickController.close();
+    _isConnected = false;
+    _subscribed.clear();
+    _desired.clear();
+    if (connection != null) {
+      try {
+        await connection.stop().toDart;
+      } catch (_) {
+        // A failed stop must not prevent local cleanup.
+      }
     }
+    if (!_tickController.isClosed) await _tickController.close();
   }
 }
