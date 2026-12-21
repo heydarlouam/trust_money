@@ -5,7 +5,6 @@ import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/core/app_toast.dart';
 import 'package:trust_money/core/helpers.dart';
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/core/theme.dart';
 import 'package:trust_money/features/profile/profile_models.dart';
 import 'package:trust_money/features/profile/profile_widgets.dart';
@@ -45,7 +44,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
     UnreadController.instance.setActiveChat(null);
     final ch = _channel;
     if (ch != null) {
-      unawaited(supabase.removeChannel(ch));
+      unawaited(runflare.removeChannel(ch));
     }
     _messageCtrl.dispose();
     _scrollCtrl.dispose();
@@ -90,7 +89,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = friendlySupabaseError(
+        _error = friendlyApiError(
           e,
           fallback: 'Failed to load conversation',
         );
@@ -101,7 +100,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
 
   void _setupRealtime() {
     try {
-      final channel = supabase.channel('ticket_${widget.ticketId}');
+      final channel = runflare.channel('ticket_${widget.ticketId}');
       channel.onPostgresChanges(
         event: PostgresChangeEvent.insert,
         schema: 'public',
@@ -194,7 +193,7 @@ class _TicketChatScreenState extends State<TicketChatScreen> {
       if (mounted) {
         showTopToast(
           context,
-          friendlySupabaseError(e, fallback: 'Failed to send message'),
+          friendlyApiError(e, fallback: 'Failed to send message'),
         );
       }
     } finally {
