@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/features/profile/profile_provider.dart';
 import 'package:trust_money/features/profile/profile_widgets.dart';
 import 'package:trust_money/features/profile/tickets_screen.dart';
@@ -110,13 +109,13 @@ class _ProfilePageState extends State<ProfilePage> {
         ],
       ),
     );
-    if (confirmed == true) await supabase.auth.signOut();
+    if (confirmed == true) await runflare.auth.signOut();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final user = supabase.auth.currentUser;
+    final user = runflare.auth.currentUser;
 
     // ---- Responsive layout helpers (narrow vs wide) ----
     List<Widget> messageBanners() => [
