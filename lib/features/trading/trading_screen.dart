@@ -62,6 +62,7 @@ class _TradingScreenState extends State<TradingScreen> {
   List<OrderModel> _myOrders = [];
   final List<PriceLineApi> _priceLines = []; // خطوطی که باید پاک شوند
   SeriesMarkersPlugin? _historyMarkers; // markers تاریخچه
+  final List<LineSeriesApi> _historySegments = [];
   // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
   RealtimeChannel? _profileChannel;
   StreamSubscription<AuthState>? _authSub;
@@ -620,128 +621,144 @@ class _TradingScreenState extends State<TradingScreen> {
 
   /// رسم خطوط و markers فقط برای سفارش‌های باز (open)
   void _renderOrdersOnChart() {
-    // ۱. پاک کردن خطوط و markerهای قبلی
+    // پاک‌سازی کامل overlay قبلی؛ جلوگیری از باقی‌ماندن معاملات نماد قبلی.
     for (final line in _priceLines) {
-      try {
-        _main.removePriceLine(line);
-      } catch (_) {}
+      try { _main.removePriceLine(line); } catch (_) {}
     }
     _priceLines.clear();
     _historyMarkers?.detach();
     _historyMarkers = null;
+    for (final segment in _historySegments) {
+      try { _chart.removeSeries(segment); } catch (_) {}
+    }
+    _historySegments.clear();
 
-    // ۲. اگه کندلی نداریم، کاری نکن
     if (_bars.isEmpty) return;
 
-    // ۳. فیلتر فقط سفارش‌های باز (open) نماد فعال
     final symbol = selection.asset.symbol;
-    final openOrders = _myOrders
-        .where((o) => o.symbol == symbol && o.status == 'open')
-        .toList();
+    final symbolOrders = _myOrders.where((o) => o.symbol == symbol).toList();
+    final openOrders = symbolOrders.where((o) => o.status.toLowerCase() == 'open').toList();
+    final closedOrders = symbolOrders.where((o) =>
+      o.status.toLowerCase() == 'closed' &&
+      o.entryPrice != null && o.exitPrice != null &&
+      o.openedAt != null && o.closedAt != null
+    ).toList();
 
-    if (openOrders.isEmpty) return;
-
-    // ۴. افزودن خطوط افقی و marker برای هر سفارش باز
     final markers = <SeriesMarker>[];
-    final chartFirstTime = _bars.first.time.toInt();
-    final chartLastTime = _bars.last.time.toInt();
+    final firstTime = _bars.first.time.toInt();
+    final lastTime = _bars.last.time.toInt();
+    var renderedClosed = 0;
+    var skippedClosed = 0;
 
+    // پوزیشن‌های باز: خطوط ورود و SL/TP و marker ورود.
     for (final o in openOrders) {
-      final isBuy = o.side == 'buy';
-      final mainColor = isBuy
-          ? const Color(0xFF26A69A)
-          : const Color(0xFFEF5350);
-
-      // خط entry_price (فقط وقتی قیمت ورود واقعی موجود باشد)
+      final isBuy = o.side.toLowerCase() == 'buy';
+      final color = isBuy ? _up : _down;
       if (o.entryPrice != null) {
-        _priceLines.add(
-          _main.createPriceLine(
-            PriceLineOptions(
-              price: o.entryPrice!,
-              color: mainColor,
-              lineWidth: 2,
-              lineStyle: LineStyle.solid,
-              axisLabelVisible: true,
-              title:
-                  '${isBuy ? "BUY" : "SELL"} ${formatSizeFor(o.symbol, o.size)}',
-            ),
-          ),
-        );
+        _priceLines.add(_main.createPriceLine(PriceLineOptions(
+          price: o.entryPrice!, color: color, lineWidth: 2,
+          lineStyle: LineStyle.solid, axisLabelVisible: true,
+          title: '${isBuy ? "BUY" : "SELL"} ${formatSizeFor(o.symbol, o.size)}',
+        )));
       }
-
-      // خط SL (خط‌چین قرمز)
       if (o.stopLoss != null) {
-        _priceLines.add(
-          _main.createPriceLine(
-            PriceLineOptions(
-              price: o.stopLoss!,
-              color: const Color(0xFFEF5350),
-              lineWidth: 1,
-              lineStyle: LineStyle.dashed,
-              axisLabelVisible: true,
-              title: 'SL',
-            ),
-          ),
-        );
+        _priceLines.add(_main.createPriceLine(PriceLineOptions(
+          price: o.stopLoss!, color: _down, lineWidth: 1,
+          lineStyle: LineStyle.dashed, axisLabelVisible: true, title: 'SL',
+        )));
       }
-
-      // خط TP (خط‌چین سبز)
       if (o.takeProfit != null) {
-        _priceLines.add(
-          _main.createPriceLine(
-            PriceLineOptions(
-              price: o.takeProfit!,
-              color: const Color(0xFF26A69A),
-              lineWidth: 1,
-              lineStyle: LineStyle.dashed,
-              axisLabelVisible: true,
-              title: 'TP',
-            ),
-          ),
-        );
+        _priceLines.add(_main.createPriceLine(PriceLineOptions(
+          price: o.takeProfit!, color: _up, lineWidth: 1,
+          lineStyle: LineStyle.dashed, axisLabelVisible: true, title: 'TP',
+        )));
       }
-
-      // marker نقطه ورود (روی کندلِ opened_at) — فقط وقتی زمان ساخت موجود باشد
-      final openMs = o.createdAt?.toUtc().millisecondsSinceEpoch;
-      if (openMs != null) {
-        final openTime = _nearestBarTime(
-          openMs ~/ 1000,
-          chartFirstTime,
-          chartLastTime,
-        );
-        if (openTime != null) {
-          markers.add(
-            SeriesMarker(
-              time: openTime,
-              position: isBuy
-                  ? SeriesMarkerPosition.belowBar
-                  : SeriesMarkerPosition.aboveBar,
-              shape: isBuy
-                  ? SeriesMarkerShape.arrowUp
-                  : SeriesMarkerShape.arrowDown,
-              color: isBuy ? const Color(0xFF26A69A) : const Color(0xFFEF5350),
-              text: '${isBuy ? "B" : "S"} ${formatSizeFor(o.symbol, o.size)}',
-            ),
-          );
+      final opened = o.openedAt;
+      if (opened != null) {
+        final ts = opened.toUtc().millisecondsSinceEpoch ~/ 1000;
+        final markerTime = _nearestBarTime(ts, firstTime, lastTime);
+        if (markerTime != null && ts >= firstTime && ts <= lastTime) {
+          markers.add(SeriesMarker(
+            time: markerTime,
+            position: isBuy ? SeriesMarkerPosition.belowBar : SeriesMarkerPosition.aboveBar,
+            shape: isBuy ? SeriesMarkerShape.arrowUp : SeriesMarkerShape.arrowDown,
+            color: color,
+            text: 'OPEN ${isBuy ? "BUY" : "SELL"}',
+          ));
         }
       }
+    }
+
+    // معاملات بسته‌شده: دو marker واقعی و یک خط‌چین بین Entry و Exit.
+    for (final o in closedOrders) {
+      final opened = o.openedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
+      final closed = o.closedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
+      if (opened > closed || closed < firstTime || opened > lastTime) {
+        skippedClosed++;
+        continue;
+      }
+
+      final isBuy = o.side.toLowerCase() == 'buy';
+      final color = isBuy ? _up : _down;
+      final entryBar = _nearestBarTime(opened, firstTime, lastTime);
+      final exitBar = _nearestBarTime(closed, firstTime, lastTime);
+      if (entryBar == null || exitBar == null) {
+        skippedClosed++;
+        continue;
+      }
+
+      markers.add(SeriesMarker(
+        time: entryBar,
+        position: isBuy ? SeriesMarkerPosition.belowBar : SeriesMarkerPosition.aboveBar,
+        shape: SeriesMarkerShape.circle,
+        color: color,
+        text: 'IN ${isBuy ? "BUY" : "SELL"}',
+      ));
+      markers.add(SeriesMarker(
+        time: exitBar,
+        position: isBuy ? SeriesMarkerPosition.aboveBar : SeriesMarkerPosition.belowBar,
+        shape: SeriesMarkerShape.circle,
+        color: color,
+        text: 'OUT ${(o.pnl ?? 0) >= 0 ? "+" : ""}${(o.pnl ?? 0).toStringAsFixed(2)}',
+      ));
+
+      // سری مستقل برای هر معامله تا خطوط بین معاملات مختلف به هم وصل نشوند.
+      final segment = _chart.addLineSeries(LineSeriesOptions(
+        color: color,
+        lineWidth: 2,
+        lineStyle: LineStyle.dotted,
+        lineVisible: true,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 4,
+        crosshairMarkerVisible: false,
+        lastValueVisible: false,
+        priceLineVisible: false,
+      ));
+      segment.setData([
+        LineData(time: opened, value: o.entryPrice!),
+        LineData(time: closed, value: o.exitPrice!),
+      ]);
+      _historySegments.add(segment);
+      renderedClosed++;
     }
 
     if (markers.isNotEmpty) {
       _historyMarkers = createSeriesMarkers(_main);
       _historyMarkers!.setMarkers(markers);
     }
+
+    debugPrint(
+      '[TRADE_HISTORY][CHART] symbol=$symbol total=${symbolOrders.length} '
+      'open=${openOrders.length} closed=${closedOrders.length} '
+      'segments=$renderedClosed skipped=$skippedClosed markers=${markers.length} '
+      'bars=$firstTime..$lastTime',
+    );
   }
 
   /// نزدیک‌ترین زمان کندل به timestamp داده‌شده
   int? _nearestBarTime(int ts, int firstTime, int lastTime) {
     if (_bars.isEmpty) return null;
-    if (ts < firstTime || ts > lastTime) {
-      // بیرون از بازه کندل‌ها — نزدیک‌ترین سر
-      return ts < firstTime
-          ? _bars.first.time.toInt()
-          : _bars.last.time.toInt();
-    }
+    if (ts < firstTime || ts > lastTime) return null;
     // نزدیک‌ترین کندل
     int closest = _bars.first.time.toInt();
     int minDiff = (closest - ts).abs();
@@ -803,6 +820,7 @@ class _TradingScreenState extends State<TradingScreen> {
     setState(() => _type = type);
     _main = _createMain(type);
     _pushAll();
+    _renderOrdersOnChart();
   }
 
   /// تغییر تایم‌فریم و بارگذاری مجدد کندل‌ها
