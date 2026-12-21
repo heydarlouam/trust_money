@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -276,8 +278,12 @@ class RunflareClient {
       final streamed = await _http.send(request).timeout(const Duration(seconds: 25));
       response = await http.Response.fromStream(streamed);
     } on TimeoutException {
+      debugPrint('[Runflare][REQUEST FAILED] $method $uri | timeout after 25s');
       throw const RunflareApiException('The API request timed out.');
     } on http.ClientException catch (e) {
+      // Browser fetch/CORS/network failures do not expose an HTTP response.
+      // Never log Authorization headers or request bodies.
+      debugPrint('[Runflare][REQUEST FAILED] $method $uri | ${e.message}');
       throw RunflareApiException('Could not connect to Runflare API: ${e.message}');
     }
 
@@ -310,6 +316,13 @@ class RunflareClient {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final detail = decoded is Map ? decoded['detail'] : null;
       final message = detail?.toString() ?? 'HTTP ${response.statusCode}';
+      final responseBody = response.body.length > 2000
+          ? '${response.body.substring(0, 2000)}…'
+          : response.body;
+      debugPrint(
+        '[Runflare][HTTP ${response.statusCode}] $method $uri'
+        ' | response: $responseBody',
+      );
       throw RunflareApiException(
         message,
         statusCode: response.statusCode,
