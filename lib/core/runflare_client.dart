@@ -724,6 +724,10 @@ class RunflareClient {
     final pending = results[0] as List? ?? const [];
     final positions = results[1] as List? ?? const [];
     final history = results[2] as List? ?? const [];
+    debugPrint(
+      '[TRADE_HISTORY][API] /history rows=${history.length} '
+      'sample=${history.isEmpty ? 'empty' : history.take(3).toList()}',
+    );
     return [
       for (final item in positions)
         _positionAsOrder((item as Map).cast<String, dynamic>()),
