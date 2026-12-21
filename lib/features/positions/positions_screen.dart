@@ -110,7 +110,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       }
       setState(() => _contractSizes.addAll(sizes));
     } catch (e) {
-      debugPrint('_loadInstruments failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
     }
   }
 
@@ -194,7 +194,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
         await _fallbackSummary(user.id, generation);
       }
     } catch (e) {
-      debugPrint('_loadSummary failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
       if (!retried) {
         await Future.delayed(const Duration(milliseconds: 700));
         if (mounted && generation == _loadGeneration) {
@@ -240,7 +240,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
         },
       );
     } catch (e) {
-      debugPrint('_fallbackSummary failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
       if (!mounted || generation != _loadGeneration) return;
       setState(
         () => _summary = {
@@ -279,7 +279,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
         }
       }
     } catch (e) {
-      debugPrint('_loadMyOrders failed: $e');
+      // Runflare request failures are logged centrally by RunflareClient.
       if (!retried) {
         await Future.delayed(const Duration(milliseconds: 700));
         if (mounted && generation == _loadGeneration) {
@@ -326,7 +326,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
           .toList();
       if (symbols.isNotEmpty) await _stream.subscribe(symbols);
     } catch (e) {
-      debugPrint('Positions stream failed: $e');
+      // Market stream diagnostics are intentionally quiet during API testing.
     }
   }
 
