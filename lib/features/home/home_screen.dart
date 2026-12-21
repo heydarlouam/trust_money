@@ -43,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _initUnread();
       } else {
         _unread.onIncomingMessage = null;
+        _unread.resetForSignOut();
       }
     });
   }
