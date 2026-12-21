@@ -169,7 +169,9 @@ class TradingLinesPrimitive extends ChartPrimitive {
   }
 
   @override
-  List<AxisLabel> priceAxisLabels(PrimitiveContext ctx) => [
+  List<AxisLabel> priceAxisLabels(PrimitiveContext ctx) => !_owner.showAxisLabels
+      ? const []
+      : [
     for (final line in _owner.lines)
       if (ctx.priceToCoordinate(line.price) case final y?)
         AxisLabel(
@@ -231,6 +233,7 @@ class TradingLines {
     this.onAlert,
     this.removeTriggeredAlerts = false,
     this.hitTolerance = 8,
+    this.showAxisLabels = true,
     this.formatPnl = _defaultPnl,
     this.formatQuantity = _defaultQuantity,
   }) {
@@ -257,6 +260,10 @@ class TradingLines {
 
   /// Distance in logical pixels within which a line can be grabbed.
   final double hitTolerance;
+
+  /// Whether this plugin also draws price-axis labels for its lines.
+  /// Set false when a separate PriceLine already owns the right-axis label.
+  final bool showAxisLabels;
 
   final String Function(double pnl) formatPnl;
   final String Function(double quantity) formatQuantity;
