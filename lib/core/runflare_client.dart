@@ -132,6 +132,44 @@ class Session {
       );
 }
 
+dynamic _redactRunflareLogValue(dynamic value) {
+  const sensitiveKeys = {
+    'password',
+    'accessToken',
+    'access_token',
+    'refreshToken',
+    'refresh_token',
+    'token',
+    'authorization',
+    'secret',
+    'apiKey',
+    'api_key',
+  };
+  if (value is Map) {
+    return value.map((key, item) {
+      final name = key.toString();
+      return MapEntry(
+        name,
+        sensitiveKeys.contains(name) ? '[REDACTED]' : _redactRunflareLogValue(item),
+      );
+    });
+  }
+  if (value is List) return value.map(_redactRunflareLogValue).toList();
+  return value;
+}
+
+String _runflareLogBody(String body) {
+  if (body.isEmpty) return '<empty>';
+  dynamic decoded;
+  try {
+    decoded = jsonDecode(body);
+  } catch (_) {
+    return body.length > 2000 ? '${body.substring(0, 2000)}…' : body;
+  }
+  final safe = jsonEncode(_redactRunflareLogValue(decoded));
+  return safe.length > 2000 ? '${safe.substring(0, 2000)}…' : safe;
+}
+
 int _intValue(dynamic value, {required int fallback}) {
   if (value is int) return value;
   if (value is num) return value.toInt();
@@ -274,9 +312,17 @@ class RunflareClient {
     http.Response response;
     try {
       final request = http.Request(method, uri)..headers.addAll(headers);
+      debugPrint(
+        '[Runflare][REQUEST] $method $uri'
+        ' | body: ${body == null ? '<empty>' : _runflareLogBody(jsonEncode(body))}',
+      );
       if (body != null) request.body = jsonEncode(body);
       final streamed = await _http.send(request).timeout(const Duration(seconds: 25));
       response = await http.Response.fromStream(streamed);
+      debugPrint(
+        '[Runflare][RESPONSE ${response.statusCode}] $method $uri'
+        ' | body: ${_runflareLogBody(response.body)}',
+      );
     } on TimeoutException {
       debugPrint('[Runflare][REQUEST FAILED] $method $uri | timeout after 25s');
       throw const RunflareApiException('The API request timed out.');
