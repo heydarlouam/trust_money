@@ -1,3 +1,20 @@
+/// Parses numeric JSON values returned as either JSON numbers or numeric strings.
+/// Runflare/PostgREST deployments may serialize PostgreSQL numeric columns as strings.
+double? parseApiDouble(dynamic value) {
+  if (value == null) return null;
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value.trim());
+  return null;
+}
+
+int? parseApiInt(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? double.tryParse(value.trim())?.toInt();
+  return null;
+}
+
 /// مدل سفارش — تنها منبع حقیقت برای نمایش سفارش‌ها در UI.
 /// همه فیلدهای عددی nullable با fallback امن پارس می‌شوند تا سفارش‌های
 /// pending (که entry_price ندارند و فقط pending_price دارند) خطا نیندازند.
@@ -65,19 +82,19 @@ class OrderModel {
   }
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
-    final size = (json['size'] as num?)?.toDouble() ?? 0.0;
-    final entryPrice = (json['entry_price'] as num?)?.toDouble();
-    final pendingPrice = (json['pending_price'] as num?)?.toDouble();
+    final size = parseApiDouble(json['size']) ?? 0.0;
+    final entryPrice = parseApiDouble(json['entry_price']);
+    final pendingPrice = parseApiDouble(json['pending_price']);
     // اولویت فعلی مدل: closed_price؛ در نبود آن، exit_price.
     final exitPrice =
-        (json['closed_price'] as num?)?.toDouble() ??
-        (json['exit_price'] as num?)?.toDouble();
-    final takeProfit = (json['take_profit'] as num?)?.toDouble();
-    final stopLoss = (json['stop_loss'] as num?)?.toDouble();
-    final pnl = (json['pnl'] as num?)?.toDouble();
-    final commission = (json['commission'] as num?)?.toDouble() ?? 0.0;
-    final leverage = (json['leverage'] as num?)?.toInt() ?? 1;
-    final margin = (json['margin'] as num?)?.toDouble() ?? 0.0;
+        parseApiDouble(json['closed_price']) ??
+        parseApiDouble(json['exit_price']);
+    final takeProfit = parseApiDouble(json['take_profit']);
+    final stopLoss = parseApiDouble(json['stop_loss']);
+    final pnl = parseApiDouble(json['pnl']);
+    final commission = parseApiDouble(json['commission']) ?? 0.0;
+    final leverage = parseApiInt(json['leverage']) ?? 1;
+    final margin = parseApiDouble(json['margin']) ?? 0.0;
 
     return OrderModel(
       id: _str(json['id']),
