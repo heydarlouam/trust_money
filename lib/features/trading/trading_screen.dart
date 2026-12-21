@@ -59,7 +59,17 @@ class _TradingScreenState extends State<TradingScreen> {
   String? _subscribedSymbol;
   List<OrderModel> _myOrders = [];
   final List<PriceLineApi> _priceLines = []; // خطوطی که باید پاک شوند
-  SeriesMarkersPlugin? _historyMarkers; // markers تاریخچه
+  TradingLines? _openTradeLines;
+  TradeHistoryOverlay? _tradeHistoryOverlay;
+  final Map<String, double> _contractSizes = {
+    'BTCUSD': 1,
+    'ETHUSD': 1,
+    'UKOIL': 1000,
+    'US30': 1,
+    'USOIL': 1000,
+    'XAGUSD': 5000,
+    'XAUUSD': 100,
+  };
   // اشتراک realtime روی جدول profiles برای به‌روزرسانی لحظه‌ای موجودی
   RealtimeChannel? _profileChannel;
   RealtimeChannel? _ordersRealtimeChannel;
@@ -123,7 +133,7 @@ class _TradingScreenState extends State<TradingScreen> {
     try {
       final res = await runflare
           .from('instruments')
-          .select('symbol, min_size, max_size, step_size');
+          .select('symbol, min_size, max_size, step_size, contract_size');
       final specs = <String, InstrumentSpec>{};
       for (final row in res as List) {
         final map = row as Map;
@@ -131,6 +141,7 @@ class _TradingScreenState extends State<TradingScreen> {
         final minSize = parseApiDouble(map['min_size']);
         final maxSize = parseApiDouble(map['max_size']);
         final stepSize = parseApiDouble(map['step_size']);
+        final contractSize = parseApiDouble(map['contract_size']);
         if (sym != null &&
             minSize != null &&
             maxSize != null &&
@@ -144,6 +155,9 @@ class _TradingScreenState extends State<TradingScreen> {
             maxSize: maxSize,
             stepSize: stepSize,
           );
+          if (contractSize != null && contractSize > 0) {
+            _contractSizes[sym] = contractSize;
+          }
         }
       }
       if (specs.isNotEmpty) {
@@ -572,6 +586,7 @@ class _TradingScreenState extends State<TradingScreen> {
       _sizeCtrl.text = '0.00';
     }
     _stream.subscribe([newSymbol]);
+    _disposeChartTradeOverlays();
     _chart.removeSeries(_main);
     _main = _createMain(_type);
     _bars.clear();
@@ -650,41 +665,41 @@ class _TradingScreenState extends State<TradingScreen> {
     }
   }
 
-  /// رسم خطوط و markers فقط برای سفارش‌های باز (open)
+  /// رسم خطوط ورود، سود/زیان و نقاط تاریخچه روی نمودار.
   void _renderOrdersOnChart() {
-    // ۱. پاک کردن خطوط و markerهای قبلی
     for (final line in _priceLines) {
       try {
         _main.removePriceLine(line);
       } catch (_) {}
     }
     _priceLines.clear();
-    _historyMarkers?.detach();
-    _historyMarkers = null;
 
-    // ۲. اگه کندلی نداریم، کاری نکن
-    if (_bars.isEmpty) return;
+    if (_bars.isEmpty) {
+      _openTradeLines?.clear();
+      _tradeHistoryOverlay?.setSegments(const []);
+      return;
+    }
 
-    // ۳. فیلتر فقط سفارش‌های باز (open) نماد فعال
     final symbol = selection.asset.symbol;
+    final chartFirstTime = _bars.first.time.toInt();
+    final chartLastTime = _bars.last.time.toInt();
     final openOrders = _myOrders
         .where((o) => o.symbol == symbol && o.status == 'open')
         .toList();
 
-    if (openOrders.isEmpty) return;
-
-    // ۴. افزودن خطوط افقی و marker برای هر سفارش باز
-    final markers = <SeriesMarker>[];
-    final chartFirstTime = _bars.first.time.toInt();
-    final chartLastTime = _bars.last.time.toInt();
+    // برچسب P/L در سمت چپ؛ مقدار حجم در محاسبه لحاظ می‌شود اما نمایش داده نمی‌شود.
+    _openTradeLines ??= TradingLines(
+      _main,
+      formatQuantity: (_) => '',
+      formatPnl: (pnl) =>
+          '${pnl >= 0 ? '+' : '−'}\$ ${pnl.abs().toStringAsFixed(2)}',
+    );
+    _openTradeLines!.clear();
 
     for (final o in openOrders) {
       final isBuy = o.side == 'buy';
-      final mainColor = isBuy
-          ? const Color(0xFF26A69A)
-          : const Color(0xFFEF5350);
+      final mainColor = isBuy ? _up : _down;
 
-      // خط entry_price (فقط وقتی قیمت ورود واقعی موجود باشد)
       if (o.entryPrice != null) {
         _priceLines.add(
           _main.createPriceLine(
@@ -694,20 +709,34 @@ class _TradingScreenState extends State<TradingScreen> {
               lineWidth: 2,
               lineStyle: LineStyle.solid,
               axisLabelVisible: true,
-              title:
-                  '${isBuy ? "BUY" : "SELL"} ${formatSizeFor(o.symbol, o.size)}',
+              title: '${isBuy ? "BUY" : "SELL"} ${formatSizeFor(o.symbol, o.size)}',
             ),
           ),
         );
+
+        final contractSize = _contractSizes[o.symbol];
+        if (contractSize != null && contractSize > 0) {
+          _openTradeLines!.add(
+            TradingLine(
+              id: 'position-${o.id}',
+              price: o.entryPrice!,
+              kind: TradingLineKind.position,
+              quantity: o.size * contractSize,
+              side: isBuy ? TradeSide.buy : TradeSide.sell,
+              color: mainColor,
+              label: 'P/L',
+              draggable: false,
+            ),
+          );
+        }
       }
 
-      // خط SL (خط‌چین قرمز)
       if (o.stopLoss != null) {
         _priceLines.add(
           _main.createPriceLine(
             PriceLineOptions(
               price: o.stopLoss!,
-              color: const Color(0xFFEF5350),
+              color: _down,
               lineWidth: 1,
               lineStyle: LineStyle.dashed,
               axisLabelVisible: true,
@@ -717,13 +746,12 @@ class _TradingScreenState extends State<TradingScreen> {
         );
       }
 
-      // خط TP (خط‌چین سبز)
       if (o.takeProfit != null) {
         _priceLines.add(
           _main.createPriceLine(
             PriceLineOptions(
               price: o.takeProfit!,
-              color: const Color(0xFF26A69A),
+              color: _up,
               lineWidth: 1,
               lineStyle: LineStyle.dashed,
               axisLabelVisible: true,
@@ -732,36 +760,84 @@ class _TradingScreenState extends State<TradingScreen> {
           ),
         );
       }
+    }
 
-      // marker نقطه ورود (روی کندلِ opened_at) — فقط وقتی زمان ساخت موجود باشد
-      final openMs = o.createdAt?.toUtc().millisecondsSinceEpoch;
-      if (openMs != null) {
-        final openTime = _nearestBarTime(
-          openMs ~/ 1000,
+    // نقاط ورود/خروج و اتصال خط‌چین برای معاملات بسته‌شده.
+    final segments = <TradeHistorySegment>[];
+    for (final o in _myOrders.where((o) => o.symbol == symbol)) {
+      final entryPrice = o.entryPrice;
+      final createdAt = o.createdAt;
+      if (entryPrice == null || createdAt == null) continue;
+
+      final entryTimestamp = createdAt.toUtc().millisecondsSinceEpoch ~/ 1000;
+      if (entryTimestamp < chartFirstTime || entryTimestamp > chartLastTime) {
+        continue;
+      }
+      final entryTime = _nearestBarTime(
+        entryTimestamp,
+        chartFirstTime,
+        chartLastTime,
+      );
+      if (entryTime == null) continue;
+
+      final isBuy = o.side == 'buy';
+      final isOpen = o.status == 'open';
+      final exitPrice = o.exitPrice;
+      final closedAt = o.closedAt;
+      if (!isOpen && exitPrice != null && closedAt != null) {
+        final exitTimestamp =
+            closedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
+        if (exitTimestamp < chartFirstTime || exitTimestamp > chartLastTime) {
+          segments.add(
+            TradeHistorySegment(
+              entryTime: entryTime,
+              entryPrice: entryPrice,
+              color: (o.pnl ?? 0) >= 0 ? _up : _down,
+            ),
+          );
+          continue;
+        }
+        final exitTime = _nearestBarTime(
+          exitTimestamp,
           chartFirstTime,
           chartLastTime,
         );
-        if (openTime != null) {
-          markers.add(
-            SeriesMarker(
-              time: openTime,
-              position: isBuy
-                  ? SeriesMarkerPosition.belowBar
-                  : SeriesMarkerPosition.aboveBar,
-              shape: isBuy
-                  ? SeriesMarkerShape.arrowUp
-                  : SeriesMarkerShape.arrowDown,
-              color: isBuy ? const Color(0xFF26A69A) : const Color(0xFFEF5350),
-              text: '${isBuy ? "B" : "S"} ${formatSizeFor(o.symbol, o.size)}',
+        if (exitTime != null) {
+          segments.add(
+            TradeHistorySegment(
+              entryTime: entryTime,
+              entryPrice: entryPrice,
+              exitTime: exitTime,
+              exitPrice: exitPrice,
+              color: (o.pnl ?? 0) >= 0 ? _up : _down,
             ),
           );
         }
+      } else if (isOpen) {
+        segments.add(
+          TradeHistorySegment(
+            entryTime: entryTime,
+            entryPrice: entryPrice,
+            color: isBuy ? _up : _down,
+          ),
+        );
       }
     }
 
-    if (markers.isNotEmpty) {
-      _historyMarkers = createSeriesMarkers(_main);
-      _historyMarkers!.setMarkers(markers);
+    _tradeHistoryOverlay ??= TradeHistoryOverlay();
+    _tradeHistoryOverlay!.setSegments(segments);
+    if (!_tradeHistoryOverlay!.isAttached) {
+      _main.attachPrimitive(_tradeHistoryOverlay!);
+    }
+  }
+
+  void _disposeChartTradeOverlays() {
+    _openTradeLines?.dispose();
+    _openTradeLines = null;
+    final overlay = _tradeHistoryOverlay;
+    if (overlay != null) {
+      _main.detachPrimitive(overlay);
+      _tradeHistoryOverlay = null;
     }
   }
 
@@ -831,6 +907,7 @@ class _TradingScreenState extends State<TradingScreen> {
 
   void _switchType(MainType type) {
     if (type == _type) return;
+    _disposeChartTradeOverlays();
     _chart.removeSeries(_main);
     setState(() => _type = type);
     _main = _createMain(type);
@@ -915,6 +992,7 @@ class _TradingScreenState extends State<TradingScreen> {
     if (ordersChannel != null) unawaited(runflare.removeChannel(ordersChannel));
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
+    _disposeChartTradeOverlays();
     _chart.dispose();
     _sizeCtrl.dispose();
     _priceCtrl.dispose();
@@ -1773,3 +1851,107 @@ List<double?> sma(List<double> closes, int period) {
 // ============================================================
 // 8. Watchlist tab
 // ============================================================
+
+
+/// A trade's entry point and optional exit point on the candle timeline.
+class TradeHistorySegment {
+  const TradeHistorySegment({
+    required this.entryTime,
+    required this.entryPrice,
+    this.exitTime,
+    this.exitPrice,
+    required this.color,
+  });
+
+  final int entryTime;
+  final double entryPrice;
+  final int? exitTime;
+  final double? exitPrice;
+  final Color color;
+}
+
+/// Draws small entry/exit dots and a dashed connector, without BUY/SELL arrows.
+class TradeHistoryOverlay extends ChartPrimitive {
+  List<TradeHistorySegment> _segments = const [];
+
+  bool get isAttached => host != null;
+
+  void setSegments(List<TradeHistorySegment> segments) {
+    _segments = List.unmodifiable(segments);
+    requestUpdate();
+  }
+
+  @override
+  PrimitiveZOrder get zOrder => PrimitiveZOrder.top;
+
+  @override
+  void paint(PrimitivePaintContext ctx) {
+    final canvas = ctx.canvas;
+    for (final segment in _segments) {
+      final entryX = ctx.timeToCoordinate(segment.entryTime);
+      final entryY = ctx.priceToCoordinate(segment.entryPrice);
+      if (entryX == null || entryY == null) continue;
+
+      final exitTime = segment.exitTime;
+      final exitPrice = segment.exitPrice;
+      if (exitTime != null && exitPrice != null) {
+        final exitX = ctx.timeToCoordinate(exitTime);
+        final exitY = ctx.priceToCoordinate(exitPrice);
+        if (exitX != null && exitY != null) {
+          _drawDashedLine(
+            canvas,
+            Offset(entryX, entryY),
+            Offset(exitX, exitY),
+            segment.color,
+          );
+          _drawPoint(canvas, Offset(exitX, exitY), segment.color, isExit: true);
+        }
+      }
+      _drawPoint(canvas, Offset(entryX, entryY), segment.color);
+    }
+  }
+
+  void _drawDashedLine(Canvas canvas, Offset from, Offset to, Color color) {
+    final dx = to.dx - from.dx;
+    final dy = to.dy - from.dy;
+    final length = math.sqrt(dx * dx + dy * dy);
+    if (length <= 0) return;
+    final paint = Paint()
+      ..color = color.withValues(alpha: 0.9)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    const dashLength = 4.0;
+    const gapLength = 3.0;
+    for (var start = 0.0; start < length; start += dashLength + gapLength) {
+      final end = math.min(start + dashLength, length);
+      final a = start / length;
+      final b = end / length;
+      canvas.drawLine(
+        Offset(from.dx + dx * a, from.dy + dy * a),
+        Offset(from.dx + dx * b, from.dy + dy * b),
+        paint,
+      );
+    }
+  }
+
+  void _drawPoint(Canvas canvas, Offset point, Color color, {bool isExit = false}) {
+    canvas.drawCircle(
+      point,
+      5,
+      Paint()..color = const Color(0xFF131722),
+    );
+    canvas.drawCircle(
+      point,
+      4,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+    canvas.drawCircle(
+      point,
+      isExit ? 1.8 : 2.2,
+      Paint()..color = color,
+    );
+  }
+}
