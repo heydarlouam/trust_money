@@ -91,6 +91,10 @@ class _AuthPageState extends State<AuthPage> {
           data: {'full_name': fullName},
         );
       }
+
+      // Ask the platform password manager to save/update both the email
+      // (username) and password, but only after authentication succeeds.
+      TextInput.finishAutofillContext(shouldSave: true);
     } on AuthException catch (e) {
       setState(() => _errorMessage = _mapAuthError(e));
     } catch (e) {
@@ -142,9 +146,10 @@ class _AuthPageState extends State<AuthPage> {
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Form(
-              key: _formKey,
-              child: Column(
+            child: AutofillGroup(
+              child: Form(
+                key: _formKey,
+                child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -179,6 +184,11 @@ class _AuthPageState extends State<AuthPage> {
                   TextFormField(
                     controller: _emailController,
                     keyboardType: TextInputType.emailAddress,
+                    autofillHints: const [
+                      AutofillHints.username,
+                      AutofillHints.email,
+                    ],
+                    textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       labelText: 'Email',
                       prefixIcon: Icon(Icons.email_outlined),
@@ -197,6 +207,13 @@ class _AuthPageState extends State<AuthPage> {
                   TextFormField(
                     controller: _passwordController,
                     obscureText: true,
+                    autofillHints: [
+                      _isLogin
+                          ? AutofillHints.password
+                          : AutofillHints.newPassword,
+                    ],
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => _loading ? null : _submit(),
                     decoration: const InputDecoration(
                       labelText: 'Password',
                       prefixIcon: Icon(Icons.lock_outline),
@@ -271,6 +288,7 @@ class _AuthPageState extends State<AuthPage> {
                     ),
                   ),
                 ],
+                ),
               ),
             ),
           ),
