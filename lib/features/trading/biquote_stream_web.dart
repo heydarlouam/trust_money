@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
-import 'package:flutter/foundation.dart' show debugPrint;
 
 /// Wrapper برای SignalR JavaScript در Flutter Web.
 ///
@@ -49,10 +48,6 @@ class BiquoteStreamWeb {
   /// نمادهایی که در جلسه فعلی اتصال واقعاً روی سیم Subscribe شده‌اند.
   final Set<String> _subscribed = {};
 
-  /// شمارنده و آخرین زمان tick به تفکیک نماد (لاگ تشخیصی).
-  final Map<String, int> _tickCounts = {};
-  final Map<String, DateTime> _lastTickAt = {};
-
   bool _isConnected = false;
 
   /// سری‌سازی عملیات wire تا هیچ دو عملیات Subscribe/Unsubscribe
@@ -97,14 +92,10 @@ class BiquoteStreamWeb {
     // گرفتن helper و signalR از window
     final helper = globalContext[_helperGlobal];
     if (helper == null) {
-      debugPrint(
-        'BiquoteStreamWeb: __trustMoneySignalR missing. Check index.html.',
-      );
       return;
     }
     final createFn = (helper as JSObject)['createConnection'] as JSFunction?;
     if (createFn == null) {
-      debugPrint('BiquoteStreamWeb: createConnection missing on helper.');
       return;
     }
 
@@ -113,7 +104,6 @@ class BiquoteStreamWeb {
       //        .withAutomaticReconnect().build()
       final connObj = createFn.callAsFunction() as JSObject?;
       if (connObj == null) {
-        debugPrint('BiquoteStreamWeb: failed to construct HubConnection.');
         return;
       }
       final conn = _JsHubConnection._(connObj);
@@ -126,28 +116,10 @@ class BiquoteStreamWeb {
           final obj = (tick as JSObject).dartify();
           if (obj is Map) {
             final map = Map<String, dynamic>.from(obj);
-            final sym = map['symbol'] as String?;
-            if (sym != null) {
-              _tickCounts[sym] = (_tickCounts[sym] ?? 0) + 1;
-              _lastTickAt[sym] = DateTime.now();
-              final total = _tickCounts.values.fold<int>(0, (a, b) => a + b);
-              if (total <= 6 || total % 50 == 0) {
-                final parts = _tickCounts.entries
-                    .map((e) {
-                      final last = _lastTickAt[e.key]!;
-                      final hm = last.toIso8601String().substring(11, 19);
-                      return '${e.key}=#${e.value}(last $hm)';
-                    })
-                    .join(', ');
-                debugPrint('BiquoteStreamWeb ticks ($total): $parts');
-              }
-            }
             if (!_tickController.isClosed) _tickController.add(map);
           } else {
-            debugPrint('BiquoteStreamWeb: unexpected tick payload: $obj');
           }
         } catch (e) {
-          debugPrint('BiquoteStreamWeb: error parsing tick: $e');
         }
       }).toJS;
       conn.on('ReceiveTick', onTick);
@@ -156,14 +128,12 @@ class BiquoteStreamWeb {
       conn.onreconnected(
         ((JSAny? _) {
           _isConnected = true;
-          debugPrint('BiquoteStreamWeb: reconnected');
           _resubscribeAllAfterConnect();
         }).toJS,
       );
       conn.onreconnecting(
         ((JSAny? _) {
           _isConnected = false;
-          debugPrint('BiquoteStreamWeb: reconnecting');
         }).toJS,
       );
       conn.onclose(
@@ -171,20 +141,17 @@ class BiquoteStreamWeb {
           _isConnected = false;
           _connection = null;
           _subscribed.clear();
-          debugPrint('BiquoteStreamWeb: connection closed');
         }).toJS,
       );
 
       await conn.start().toDart;
       _isConnected = true;
-      debugPrint('BiquoteStreamWeb: connected');
 
       // اشتراک همه نمادهای خواسته‌شده
       await _resubscribeAllAfterConnect();
     } catch (e) {
       _isConnected = false;
       _connection = null;
-      debugPrint('BiquoteStreamWeb connect failed: $e');
       rethrow;
     }
   }
@@ -220,9 +187,7 @@ class BiquoteStreamWeb {
         final jsList = toRemove.map((s) => s.toJS).toList().toJS;
         await _connection!.invoke('Unsubscribe', [jsList].toJS).toDart;
         _subscribed.removeAll(toRemove);
-        debugPrint('BiquoteStreamWeb: unsubscribed $toRemove');
       } catch (e) {
-        debugPrint('BiquoteStreamWeb unsubscribe failed: $e');
       }
     });
   }
@@ -243,9 +208,7 @@ class BiquoteStreamWeb {
         final jsList = symbols.map((s) => s.toJS).toList().toJS;
         await conn.invoke('Subscribe', [jsList].toJS).toDart;
         _subscribed.addAll(symbols);
-        debugPrint('BiquoteStreamWeb: subscribed to $symbols');
       } catch (e) {
-        debugPrint('BiquoteStreamWeb subscribe failed: $e');
       }
     });
   }
