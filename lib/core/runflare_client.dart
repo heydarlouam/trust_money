@@ -1341,6 +1341,23 @@ class _QueryOrder {
   final bool ascending;
 }
 
+class _RealtimeSubscription {
+  _RealtimeSubscription({
+    required this.event,
+    required this.table,
+    required this.filter,
+    required this.callback,
+  });
+
+  final RealtimeEvent event;
+  final String table;
+  final RealtimeFilter? filter;
+  final RealtimeCallback callback;
+
+  bool hasSnapshot = false;
+  Map<String, Map<String, dynamic>> snapshot = {};
+}
+
 class RunflareRealtimeChannel {
   RunflareRealtimeChannel(this._client, this.name);
 
