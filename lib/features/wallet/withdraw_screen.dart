@@ -120,8 +120,7 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
       await insertTransaction(
         type: 'withdraw',
         amount: amount,
-        currency: w.currency,
-        network: w.network,
+        walletId: w.id,
         destinationAddress: destination,
       );
       if (mounted) {
