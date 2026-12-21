@@ -689,7 +689,8 @@ class _TradingScreenState extends State<TradingScreen> {
         debugPrint(
           '[TRADE_HISTORY][ORDER] id=${o.id} symbol=${o.symbol} side=${o.side} '
           'status=${o.status} entry=${o.entryPrice} exit=${o.exitPrice} '
-          'opened=${o.createdAt?.toIso8601String()} '
+          'opened=${o.openedAt?.toIso8601String()} '
+          'created=${o.createdAt?.toIso8601String()} '
           'closed=${o.closedAt?.toIso8601String()} pnl=${o.pnl}',
         );
       }
@@ -707,11 +708,19 @@ class _TradingScreenState extends State<TradingScreen> {
     if (_bars.isEmpty) return;
     final symbol = selection.asset.symbol;
     final history = _myOrders.where(
-      (o) => o.symbol == symbol && o.status == 'closed' && o.createdAt != null,
+      (o) =>
+          o.symbol == symbol &&
+          o.status == 'closed' &&
+          (o.openedAt ?? o.createdAt) != null,
     );
     if (history.isEmpty) return;
     final oldestEntry = history
-        .map((o) => o.createdAt!.toUtc().millisecondsSinceEpoch ~/ 1000)
+        .map(
+          (o) => (o.openedAt ?? o.createdAt)!
+              .toUtc()
+              .millisecondsSinceEpoch ~/
+              1000,
+        )
         .reduce((a, b) => a < b ? a : b);
     if (oldestEntry >= _bars.first.time.toInt()) return;
 
