@@ -492,7 +492,7 @@ class RunflareClient {
     _realtimeReconnectTimer?.cancel();
     final delay = _realtimeRetryDelay;
     _realtimeRetryDelay = Duration(
-      milliseconds: (_realtimeRetryDelay.inMilliseconds * 2).clamp(1000, 15000),
+      milliseconds: (_realtimeRetryDelay.inMilliseconds * 2).clamp(1000, 15000).toInt(),
     );
     _realtimeReconnectTimer = Timer(delay, () {
       _realtimeReconnectTimer = null;
