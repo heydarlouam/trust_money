@@ -580,7 +580,7 @@ class RunflareClient {
         final data = (await _request('GET', '/transactions') as Map)
             .cast<String, dynamic>();
         final rows = (data['transactions'] as List? ?? const [])
-            .map((x) => _transactionAsSupabase(
+            .map((x) => _transactionRecord(
                   (x as Map).cast<String, dynamic>(),
                 ))
             .toList();
@@ -597,7 +597,7 @@ class RunflareClient {
               'message': query.values['message'],
             },
           ));
-          final row = _ticketAsSupabase(result);
+          final row = _ticketRecord(result);
           if (!query.selectAfterWrite) return null;
           return query.singleRow ? {'id': row['id']} : [row];
         }
@@ -611,7 +611,7 @@ class RunflareClient {
           for (final ticket in tickets) {
             final messages = await _loadTicketMessages(ticket['id'].toString());
             rows.add({
-              ..._ticketAsSupabase(ticket),
+              ..._ticketRecord(ticket),
               'ticket_messages': messages,
             });
           }
@@ -689,7 +689,7 @@ class RunflareClient {
     );
   }
 
-  Map<String, dynamic> _transactionAsSupabase(Map<String, dynamic> item) => {
+  Map<String, dynamic> _transactionRecord(Map<String, dynamic> item) => {
         'id': item['id'],
         'user_id': item['userId'],
         'type': item['type'] == 'withdrawal' ? 'withdraw' : item['type'],
@@ -707,7 +707,7 @@ class RunflareClient {
         'balance_at_request': null,
       };
 
-  Map<String, dynamic> _ticketAsSupabase(Map<String, dynamic> item) => {
+  Map<String, dynamic> _ticketRecord(Map<String, dynamic> item) => {
         'id': item['id'],
         'user_id': item['userId'],
         'user_email': item['userEmail'],
