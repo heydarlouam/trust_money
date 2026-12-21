@@ -778,9 +778,8 @@ class _TradingScreenState extends State<TradingScreen> {
       final isOpen = o.status == 'open';
       final exitPrice = o.exitPrice;
       final closedAt = o.closedAt;
-      final exitTimestamp = closedAt?.toUtc().millisecondsSinceEpoch == null
-          ? null
-          : closedAt!.toUtc().millisecondsSinceEpoch ~/ 1000;
+      final exitTimestamp =
+          closedAt == null ? null : closedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
 
       // A position can be opened between candle updates, so its timestamp
       // may be slightly newer than the last loaded bar. Keep its marker on
@@ -797,7 +796,7 @@ class _TradingScreenState extends State<TradingScreen> {
         continue;
       }
       final entryTime = _nearestBarTime(
-        entryTimestamp.clamp(chartFirstTime, chartLastTime),
+        entryTimestamp.clamp(chartFirstTime, chartLastTime).toInt(),
         chartFirstTime,
         chartLastTime,
       );
@@ -805,7 +804,7 @@ class _TradingScreenState extends State<TradingScreen> {
 
       if (!isOpen && exitPrice != null && exitTimestamp != null) {
         final exitTime = _nearestBarTime(
-          exitTimestamp.clamp(chartFirstTime, chartLastTime),
+          exitTimestamp.clamp(chartFirstTime, chartLastTime).toInt(),
           chartFirstTime,
           chartLastTime,
         );
