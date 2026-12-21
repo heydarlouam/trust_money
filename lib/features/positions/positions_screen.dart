@@ -26,11 +26,11 @@ class _PositionsScreenState extends State<PositionsScreen> {
   final Map<String, DateTime> _lastTickAt = {};
   // اندازه قرارداد (contract_size) هر نماد از جدول instruments — برای محاسبه PnL
   final Map<String, double> _contractSizes = {};
-  Timer? _timer;
   final BiquoteStreamService _stream = BiquoteStreamService();
   StreamSubscription<Map<String, dynamic>>? _tickSub;
   StreamSubscription<AuthState>? _authSub;
   RealtimeChannel? _ordersChannel;
+  RealtimeChannel? _profileChannel;
   bool _loadingOrders = false;
   bool _loadingSummary = false;
   int _loadGeneration = 0;
@@ -64,10 +64,14 @@ class _PositionsScreenState extends State<PositionsScreen> {
         _connectStream();
         _loadInstruments();
         _setupRealtimeOrders();
+        _setupProfileRealtime();
       } else {
         final channel = _ordersChannel;
+        final profileChannel = _profileChannel;
         _ordersChannel = null;
+        _profileChannel = null;
         if (channel != null) unawaited(runflare.removeChannel(channel));
+        if (profileChannel != null) unawaited(runflare.removeChannel(profileChannel));
         unawaited(_tickSub?.cancel());
         _tickSub = null;
         setState(() {
@@ -85,6 +89,7 @@ class _PositionsScreenState extends State<PositionsScreen> {
       _refresh().then((_) => _connectStream());
       _loadInstruments();
       _setupRealtimeOrders();
+      _setupProfileRealtime();
     }
   }
 
@@ -130,7 +135,47 @@ class _PositionsScreenState extends State<PositionsScreen> {
           callback: (payload) {
             if (!mounted) return;
             _loadMyOrders();
-            _loadSummary();
+          },
+        )
+        .subscribe();
+  }
+
+  /// ReceiveAccount is emitted by the backend once per second on the shared
+  /// account WebSocket; use it instead of repeatedly requesting /account.
+  void _setupProfileRealtime() {
+    final user = runflare.auth.currentUser;
+    if (user == null) return;
+    final oldChannel = _profileChannel;
+    if (oldChannel != null) unawaited(runflare.removeChannel(oldChannel));
+    _profileChannel = runflare
+        .channel('positions-account-${user.id}')
+        .onTableChanges(
+          event: RealtimeEvent.update,
+          schema: 'public',
+          table: 'profiles',
+          filter: RealtimeFilter(
+            type: RealtimeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            if (!mounted || payload.newRecord.isEmpty) return;
+            final row = payload.newRecord;
+            setState(() {
+              _summary = {
+                'balance': row['balance'],
+                'equity': row['equity'],
+                'used_margin': row['used_margin'],
+                'free_margin': row['free_margin'],
+                'margin_level': row['margin_level'],
+                'floating_pnl': row['equity'] is num && row['balance'] is num
+                    ? (row['equity'] as num) - (row['balance'] as num)
+                    : (double.tryParse(row['equity']?.toString() ?? '') ?? 0) -
+                        (double.tryParse(row['balance']?.toString() ?? '') ?? 0),
+                'liquidated': row['liquidated'] == true,
+              };
+              _summaryError = null;
+            });
           },
         )
         .subscribe();
@@ -138,12 +183,14 @@ class _PositionsScreenState extends State<PositionsScreen> {
 
   @override
   void dispose() {
-    _timer?.cancel();
     _tickSub?.cancel();
     _authSub?.cancel();
     final channel = _ordersChannel;
+    final profileChannel = _profileChannel;
     _ordersChannel = null;
+    _profileChannel = null;
     if (channel != null) unawaited(runflare.removeChannel(channel));
+    if (profileChannel != null) unawaited(runflare.removeChannel(profileChannel));
     // _stream.dispose(); → حذف شد: سرویس Singleton است و اتصال
     // WebSocket مشترک نباید با dispose شدن یک صفحه قطع شود.
     super.dispose();
