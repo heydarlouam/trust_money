@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:trust_money/core/runflare_client.dart';
 
 /// Feature-level state for the signed-in user's own profile row.
 ///
