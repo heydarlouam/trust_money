@@ -422,7 +422,10 @@ class _TradingScreenState extends State<TradingScreen> {
       if (mounted) {
         showTopToast(context, 'Order placed successfully', ok: true);
       }
-      // Account and order state are refreshed by the shared Runflare WebSocket.
+      // Refresh immediately so the newly opened position is visible on the
+      // Trading chart even when the realtime transport has not emitted yet.
+      await _loadOrdersForChart();
+      if (mounted) _renderOrdersOnChart();
       return true;
     } catch (e) {
       if (mounted) showTopToast(context, orderErrorMessage(e));
@@ -693,7 +696,7 @@ class _TradingScreenState extends State<TradingScreen> {
       showAxisLabels: false,
       formatQuantity: (_) => '',
       formatPnl: (pnl) =>
-          '${pnl >= 0 ? '+' : '−'}\${pnl.abs().toStringAsFixed(2)}',
+          '${pnl >= 0 ? '+' : '−'}${pnl.abs().toStringAsFixed(2)}',
     );
     _openTradeLines!.clear();
 
