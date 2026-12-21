@@ -99,7 +99,7 @@ class Session {
   factory Session.fromJson(Map<String, dynamic> json) => Session(
         accessToken: (json['accessToken'] ?? json['access_token'] ?? '').toString(),
         refreshToken: (json['refreshToken'] ?? json['refresh_token'] ?? '').toString(),
-        expiresIn: (json['expiresIn'] ?? json['expires_in'] ?? 900) as int,
+        expiresIn: _intValue(json['expiresIn'] ?? json['expires_in'], fallback: 900),
         tokenType: (json['tokenType'] ?? json['token_type'] ?? 'Bearer').toString(),
         user: RunflareUser.fromJson(
           (json['user'] as Map?)?.cast<String, dynamic>() ?? const {},
@@ -128,6 +128,12 @@ class Session {
         tokenType: tokenType,
         user: user ?? this.user,
       );
+}
+
+int _intValue(dynamic value, {required int fallback}) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '') ?? fallback;
 }
 
 enum AuthChangeEvent {
@@ -607,14 +613,26 @@ class RunflareClient {
           final tickets = (data['tickets'] as List? ?? const [])
               .map((x) => (x as Map).cast<String, dynamic>())
               .toList();
-          final rows = <Map<String, dynamic>>[];
-          for (final ticket in tickets) {
-            final messages = await _loadTicketMessages(ticket['id'].toString());
-            rows.add({
-              ..._ticketRecord(ticket),
-              'ticket_messages': messages,
-            });
+          // Fetch all user messages once; avoid one request per ticket.
+          final messageData = (await _request('GET', '/ticket-messages') as Map)
+              .cast<String, dynamic>();
+          final messagesByTicket = <String, List<Map<String, dynamic>>>{};
+          for (final raw in (messageData['messages'] as List? ?? const [])) {
+            final message = _ticketMessageAsSupabase(
+              (raw as Map).cast<String, dynamic>(),
+            );
+            final ticketId = message['ticket_id']?.toString() ?? '';
+            if (ticketId.isEmpty) continue;
+            messagesByTicket.putIfAbsent(ticketId, () => []).add(message);
           }
+          final rows = <Map<String, dynamic>>[
+            for (final ticket in tickets)
+              {
+                ..._ticketRecord(ticket),
+                'ticket_messages':
+                    messagesByTicket[ticket['id']?.toString() ?? ''] ?? const [],
+              },
+          ];
           return _finishRows(rows, query);
         }
         break;
