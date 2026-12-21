@@ -408,7 +408,12 @@ class RunflareClient {
         final id = params['p_order_id']?.toString() ?? '';
         final positions = await _request('GET', '/positions') as List;
         if (positions.any((x) => (x as Map)['id']?.toString() == id)) {
-          await _request('POST', '/positions/$id/close', body: const {});
+          await _request(
+            'POST',
+            '/positions/$id/close',
+            body: const {},
+            idempotencyKey: params['p_client_request_id']?.toString(),
+          );
         } else {
           await _request('DELETE', '/orders/$id');
         }
@@ -540,8 +545,14 @@ class RunflareClient {
     switch (query.table) {
       case 'profiles':
         if (query.action == _QueryAction.select) {
-          final row = await _request('GET', '/profile');
-          final result = _applyFilters([_mapOf(row)], query);
+          final row = _mapOf(await _request('GET', '/profile'));
+          final normalized = {
+            ...row,
+            'full_name': row['full_name'] ?? row['fullName'],
+            'created_at': row['created_at'] ?? row['createdAt'],
+            'user_id': row['user_id'] ?? row['userId'],
+          };
+          final result = _applyFilters([normalized], query);
           return query.singleRow ? _single(result) : result;
         }
         if (query.action == _QueryAction.update) {
@@ -571,12 +582,17 @@ class RunflareClient {
       case 'wallets':
         final data = (await _request('GET', '/wallets') as Map)
             .cast<String, dynamic>();
-        return _finishRows(
-          (data['wallets'] as List? ?? const [])
-              .map((x) => (x as Map).cast<String, dynamic>())
-              .toList(),
-          query,
-        );
+        final wallets = (data['wallets'] as List? ?? const [])
+            .map((x) => (x as Map).cast<String, dynamic>())
+            .map((row) => {
+                  ...row,
+                  'wallet_address': row['wallet_address'] ?? row['walletAddress'],
+                  'image_url': row['image_url'] ?? row['imageUrl'],
+                  'is_active': row['is_active'] ?? row['isActive'],
+                  'display_order': row['display_order'] ?? row['displayOrder'],
+                })
+            .toList();
+        return _finishRows(wallets, query);
 
       case 'transactions':
         if (query.action == _QueryAction.insert) {
@@ -767,16 +783,50 @@ class RunflareClient {
     return query.singleRow ? _single(filtered) : filtered;
   }
 
+  static const Map<String, String> _apiFieldAliases = {
+    'full_name': 'fullName',
+    'created_at': 'createdAt',
+    'updated_at': 'updatedAt',
+    'closed_at': 'closedAt',
+    'closed_by': 'closedBy',
+    'user_id': 'userId',
+    'ticket_id': 'ticketId',
+    'sender_id': 'senderId',
+    'sender_role': 'senderRole',
+    'read_at': 'readAt',
+    'tx_hash': 'txHash',
+    'wallet_id': 'walletId',
+    'wallet_name': 'walletName',
+    'wallet_currency': 'walletCurrency',
+    'wallet_network': 'walletNetwork',
+    'wallet_address': 'walletAddress',
+    'destination_address': 'destinationAddress',
+    'display_order': 'displayOrder',
+    'is_active': 'isActive',
+  };
+
+  dynamic _fieldValue(Map<String, dynamic> row, String field) {
+    if (row.containsKey(field)) return row[field];
+    final alias = _apiFieldAliases[field];
+    if (alias != null && row.containsKey(alias)) return row[alias];
+    for (final entry in _apiFieldAliases.entries) {
+      if (entry.value == field && row.containsKey(entry.key)) {
+        return row[entry.key];
+      }
+    }
+    return null;
+  }
+
   List<Map<String, dynamic>> _applyFilters(
     List<Map<String, dynamic>> rows,
     RunflareQueryBuilder query,
   ) {
     return rows.where((row) {
       for (final filter in query.filters) {
-        final actual = row[filter.column];
+        final actual = _fieldValue(row, filter.column);
         if (filter.isNullCheck) {
           if (actual != null) return false;
-        } else if (actual != filter.value) {
+        } else if (actual?.toString() != filter.value?.toString()) {
           return false;
         }
       }
