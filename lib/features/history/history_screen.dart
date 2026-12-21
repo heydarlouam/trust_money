@@ -261,8 +261,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     return Scaffold(
       appBar: AppBar(title: const Text('History')),
-      body: Column(
-        children: [
+      body: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           const SizedBox(height: 8),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -329,11 +331,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     child: const Text('Show all')),
               ]),
             ),
-            SizedBox(
-              height: 94,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
                 children: [
                   for (final asset in kAssets)
                     if (bySymbol.containsKey(asset.symbol))
@@ -346,30 +346,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ),
           ],
-          Expanded(
-            child: _loading ? const Center(child: CircularProgressIndicator())
-              : visible.isEmpty ? const Center(child: Text('No orders found'))
-              : ListView(
-                  padding: const EdgeInsets.only(top: 8, bottom: 20),
-                  children: [
-                    for (final day in days) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                        child: Row(children: [
-                          Text(_dayLabel(day), style: TextStyle(color: kGreyText,
-                            fontSize: 14, fontWeight: FontWeight.w700)),
-                          const Spacer(),
-                          Text(_dayProfit(grouped[day]!), style: TextStyle(
-                            color: _dayProfitValue(grouped[day]!) >= 0 ? upColor : downColor,
-                            fontWeight: FontWeight.w700)),
-                        ]),
-                      ),
-                      for (final order in grouped[day]!)
-                        _orderCard(order, upColor, downColor),
-                    ],
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 40),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (visible.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 40),
+              child: Center(child: Text('No orders found')),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 20),
+              child: Column(
+                children: [
+                  for (final day in days) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                      child: Row(children: [
+                        Text(_dayLabel(day), style: TextStyle(color: kGreyText,
+                          fontSize: 14, fontWeight: FontWeight.w700)),
+                        const Spacer(),
+                        Text(_dayProfit(grouped[day]!), style: TextStyle(
+                          color: _dayProfitValue(grouped[day]!) >= 0 ? upColor : downColor,
+                          fontWeight: FontWeight.w700)),
+                      ]),
+                    ),
+                    for (final order in grouped[day]!)
+                      _orderCard(order, upColor, downColor),
                   ],
-                ),
-          ),
+                ],
+              ),
+            ),
         ],
       ),
     );
