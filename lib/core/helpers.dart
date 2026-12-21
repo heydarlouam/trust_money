@@ -74,7 +74,19 @@ String friendlyApiError(
   Object e, {
   String fallback = 'Something went wrong',
 }) {
-  if (e is RunflareApiException && e.message.isNotEmpty) return e.message;
+  if (e is RunflareApiException && e.message.isNotEmpty) {
+    switch (e.message) {
+      case 'open_positions_must_be_closed':
+        return 'You have open positions. Close all open positions before requesting a withdrawal.';
+      case 'pending_orders_must_be_cancelled':
+        return 'You have pending orders. Cancel all pending orders before requesting a withdrawal.';
+      case 'invalid_or_expired_refresh_token':
+      case 'unauthorized':
+        return 'Your session has expired. Please sign in again.';
+      default:
+        return e.message;
+    }
+  }
   final s = e.toString().toLowerCase();
   if (s.contains('jwt expired') ||
       s.contains('not authenticated') ||
