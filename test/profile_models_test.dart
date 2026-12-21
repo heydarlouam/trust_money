@@ -160,6 +160,16 @@ void main() {
       expect(t.balanceAtRequest, 1000.0);
     });
 
+    test('parses decimal values encoded as API strings', () {
+      final t = TransactionModel.fromJson({
+        'id': 'tx-string',
+        'amount': '250.75',
+        'balance_at_request': '1000.25',
+      });
+      expect(t.amount, 250.75);
+      expect(t.balanceAtRequest, 1000.25);
+    });
+
     test('defaults type/status and handles blank amount', () {
       final t = TransactionModel.fromJson({'id': 'tx-2'});
       expect(t.type, '');
