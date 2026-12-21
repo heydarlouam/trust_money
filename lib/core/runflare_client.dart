@@ -1,0 +1,1193 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+
+/// The Runflare API is the only application data/auth transport.
+/// Set RUNFLARE_API_URL at build time, e.g.
+/// --dart-define=RUNFLARE_API_URL=https://your-service.runflare.run
+const String runflareApiUrl = String.fromEnvironment(
+  'RUNFLARE_API_URL',
+  defaultValue: 'http://127.0.0.1:8000',
+);
+
+class AuthException implements Exception {
+  const AuthException(this.message, {this.statusCode, this.code});
+  final String message;
+  final int? statusCode;
+  final String? code;
+  @override
+  String toString() => message;
+}
+
+class PostgrestException implements Exception {
+  const PostgrestException(
+    this.message, {
+    this.code,
+    this.details,
+    this.statusCode,
+  });
+  final String message;
+  final String? code;
+  final String? details;
+  final int? statusCode;
+  @override
+  String toString() => message;
+}
+
+class UserAttributes {
+  const UserAttributes({this.data});
+  final Map<String, dynamic>? data;
+}
+
+class RunflareUser {
+  const RunflareUser({
+    required this.id,
+    this.email,
+    this.fullName,
+    this.role,
+    this.accountId,
+    this.createdAt,
+  });
+
+  final String id;
+  final String? email;
+  final String? fullName;
+  final String? role;
+  final String? accountId;
+  final String? createdAt;
+
+  Map<String, dynamic> get userMetadata => {
+        if (fullName != null) 'full_name': fullName,
+      };
+
+  factory RunflareUser.fromJson(Map<String, dynamic> json) => RunflareUser(
+        id: (json['id'] ?? '').toString(),
+        email: json['email']?.toString(),
+        fullName: (json['fullName'] ?? json['full_name'])?.toString(),
+        role: json['role']?.toString(),
+        accountId: (json['accountId'] ?? json['account_id'])?.toString(),
+        createdAt: (json['createdAt'] ?? json['created_at'])?.toString(),
+      );
+
+  RunflareUser copyWith({String? fullName}) => RunflareUser(
+        id: id,
+        email: email,
+        fullName: fullName ?? this.fullName,
+        role: role,
+        accountId: accountId,
+        createdAt: createdAt,
+      );
+}
+
+class Session {
+  const Session({
+    required this.accessToken,
+    required this.refreshToken,
+    required this.expiresIn,
+    required this.user,
+    this.tokenType = 'Bearer',
+  });
+
+  final String accessToken;
+  final String refreshToken;
+  final int expiresIn;
+  final String tokenType;
+  final RunflareUser user;
+
+  factory Session.fromJson(Map<String, dynamic> json) => Session(
+        accessToken: (json['accessToken'] ?? json['access_token'] ?? '').toString(),
+        refreshToken: (json['refreshToken'] ?? json['refresh_token'] ?? '').toString(),
+        expiresIn: (json['expiresIn'] ?? json['expires_in'] ?? 900) as int,
+        tokenType: (json['tokenType'] ?? json['token_type'] ?? 'Bearer').toString(),
+        user: RunflareUser.fromJson(
+          (json['user'] as Map?)?.cast<String, dynamic>() ?? const {},
+        ),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'accessToken': accessToken,
+        'refreshToken': refreshToken,
+        'expiresIn': expiresIn,
+        'tokenType': tokenType,
+        'user': {
+          'id': user.id,
+          'email': user.email,
+          'fullName': user.fullName,
+          'role': user.role,
+          'accountId': user.accountId,
+          'createdAt': user.createdAt,
+        },
+      };
+
+  Session copyWith({RunflareUser? user}) => Session(
+        accessToken: accessToken,
+        refreshToken: refreshToken,
+        expiresIn: expiresIn,
+        tokenType: tokenType,
+        user: user ?? this.user,
+      );
+}
+
+enum AuthChangeEvent {
+  initialSession,
+  signedIn,
+  signedOut,
+  tokenRefreshed,
+  userUpdated,
+}
+
+class AuthState {
+  const AuthState(this.event, this.session);
+  final AuthChangeEvent event;
+  final Session? session;
+}
+
+class AuthResponse {
+  const AuthResponse({this.session, this.user});
+  final Session? session;
+  final RunflareUser? user;
+}
+
+enum PostgresChangeEvent { all, insert, update, delete }
+
+enum PostgresChangeFilterType { eq }
+
+class PostgresChangeFilter {
+  const PostgresChangeFilter({
+    required this.type,
+    required this.column,
+    required this.value,
+  });
+  final PostgresChangeFilterType type;
+  final String column;
+  final dynamic value;
+}
+
+class PostgresChangePayload {
+  const PostgresChangePayload({
+    required this.newRecord,
+    required this.oldRecord,
+  });
+  final Map<String, dynamic> newRecord;
+  final Map<String, dynamic> oldRecord;
+}
+
+typedef PostgresChangeCallback = void Function(PostgresChangePayload payload);
+
+class RunflareClient {
+  RunflareClient._() {
+    auth = RunflareAuth(this);
+  }
+
+  static final RunflareClient instance = RunflareClient._();
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const String _sessionKey = 'trust_money.runflare.session.v1';
+
+  final http.Client _http = http.Client();
+  late final RunflareAuth auth;
+  final Set<RunflareRealtimeChannel> _channels = {};
+  Session? _session;
+  bool _initialized = false;
+
+  Session? get currentSession => _session;
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+    _initialized = true;
+    final raw = await _storage.read(key: _sessionKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final saved = Session.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        _session = saved;
+        try {
+          final identity = await _request('GET', '/auth/me');
+          final userJson = (identity['user'] as Map).cast<String, dynamic>();
+          _session = saved.copyWith(user: RunflareUser.fromJson(userJson));
+          await _persistSession();
+        } on PostgrestException catch (e) {
+          if (e.statusCode == 401) {
+            await auth.refreshSession();
+          } else {
+            rethrow;
+          }
+        }
+      } catch (_) {
+        await _clearSession();
+      }
+    }
+    auth.emit(AuthChangeEvent.initialSession);
+  }
+
+  RunflareQueryBuilder from(String table) => RunflareQueryBuilder(this, table);
+
+  Future<dynamic> rpc(
+    String function, {
+    Map<String, dynamic> params = const {},
+  }) =>
+      _rpc(function, params);
+
+  RunflareRealtimeChannel channel(String name) {
+    final channel = RunflareRealtimeChannel(this, name);
+    _channels.add(channel);
+    return channel;
+  }
+
+  Future<void> removeChannel(RunflareRealtimeChannel channel) async {
+    await channel.unsubscribe();
+    _channels.remove(channel);
+  }
+
+  Future<dynamic> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+    bool authenticated = true,
+    String? idempotencyKey,
+    bool retryUnauthorized = true,
+  }) async {
+    final uri = Uri.parse('\${runflareApiUrl.replaceFirst(RegExp(r'/+$'), '')}$path')
+        .replace(queryParameters: query);
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (body != null) 'Content-Type': 'application/json',
+      if (authenticated && _session != null)
+        'Authorization': 'Bearer \${_session!.accessToken}',
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+        'Idempotency-Key': idempotencyKey,
+    };
+    http.Response response;
+    try {
+      final request = http.Request(method, uri)..headers.addAll(headers);
+      if (body != null) request.body = jsonEncode(body);
+      final streamed = await _http.send(request).timeout(const Duration(seconds: 25));
+      response = await http.Response.fromStream(streamed);
+    } on TimeoutException {
+      throw const PostgrestException('The API request timed out.');
+    } on http.ClientException catch (e) {
+      throw PostgrestException('Could not connect to Runflare API: \${e.message}');
+    }
+
+    if (response.statusCode == 401 &&
+        authenticated &&
+        retryUnauthorized &&
+        _session != null &&
+        path != '/auth/refresh') {
+      final refreshed = await auth.refreshSession(emitEvent: true);
+      if (refreshed != null) {
+        return _request(
+          method,
+          path,
+          body: body,
+          query: query,
+          authenticated: authenticated,
+          idempotencyKey: idempotencyKey,
+          retryUnauthorized: false,
+        );
+      }
+    }
+
+    if (response.statusCode == 204 || response.body.isEmpty) return null;
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } catch (_) {
+      decoded = response.body;
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final detail = decoded is Map ? decoded['detail'] : null;
+      final message = detail?.toString() ?? 'HTTP \${response.statusCode}';
+      throw PostgrestException(
+        message,
+        statusCode: response.statusCode,
+        code: response.statusCode.toString(),
+        details: response.body,
+      );
+    }
+    return decoded;
+  }
+
+  Future<void> _persistSession() async {
+    final current = _session;
+    if (current == null) {
+      await _storage.delete(key: _sessionKey);
+    } else {
+      await _storage.write(key: _sessionKey, value: jsonEncode(current.toJson()));
+    }
+  }
+
+  Future<void> _clearSession() async {
+    _session = null;
+    await _storage.delete(key: _sessionKey);
+  }
+
+  Future<void> _setSession(Session? value, AuthChangeEvent event) async {
+    _session = value;
+    await _persistSession();
+    auth.emit(event);
+  }
+
+  Future<dynamic> _rpc(String function, Map<String, dynamic> params) async {
+    switch (function) {
+      case 'check_and_increment_rate_limit':
+        final result = await _request(
+          'POST',
+          '/auth/rate-limit',
+          authenticated: false,
+          body: params,
+        );
+        return result is Map ? result['allowed'] == true : result == true;
+
+      case 'get_account_summary':
+        final account = (await _request('GET', '/account') as Map)
+            .cast<String, dynamic>();
+        return {
+          'balance': account['balance'],
+          'equity': account['equity'],
+          'used_margin': account['margin'],
+          'free_margin': account['freeMargin'],
+          'margin_level': account['marginLevel'],
+          'floating_pnl': account['floatingProfit'],
+          'liquidated': _isLiquidated(account['status']),
+        };
+
+      case 'get_orders':
+        return _loadOrders();
+
+      case 'place_order':
+        final clientId = params['p_client_request_id']?.toString();
+        try {
+          final result = (await _request(
+            'POST',
+            '/orders',
+            idempotencyKey: clientId,
+            body: {
+              'symbol': params['p_symbol'],
+              'side': params['p_side'],
+              'type': params['p_order_type'],
+              'volume': params['p_size']?.toString(),
+              'price': params['p_pending_price']?.toString(),
+              'takeProfit': params['p_take_profit']?.toString(),
+              'stopLoss': params['p_stop_loss']?.toString(),
+              'comment': '',
+            },
+          ) as Map).cast<String, dynamic>();
+          if (result['position'] is Map) {
+            return _positionAsOrder(
+              (result['position'] as Map).cast<String, dynamic>(),
+            );
+          }
+          if (result['order'] is Map) {
+            return _pendingOrderAsOrder(
+              (result['order'] as Map).cast<String, dynamic>(),
+            );
+          }
+          throw const PostgrestException('The trading engine returned no order.');
+        } on PostgrestException catch (e) {
+          final reason = _rejectReason(e.message);
+          if (reason != null) {
+            return {'status': 'rejected', 'reject_reason': reason};
+          }
+          rethrow;
+        }
+
+      case 'close_order':
+        final id = params['p_order_id']?.toString() ?? '';
+        final positions = await _request('GET', '/positions') as List;
+        if (positions.any((x) => (x as Map)['id']?.toString() == id)) {
+          await _request('POST', '/positions/$id/close', body: const {});
+        } else {
+          await _request('DELETE', '/orders/$id');
+        }
+        return {'success': true};
+
+      case 'cancel_order':
+        final id = params['p_id']?.toString() ?? '';
+        await _request('DELETE', '/orders/$id');
+        return {'success': true};
+
+      case 'edit_order':
+        final id = params['p_order_id']?.toString() ?? '';
+        final positions = await _request('GET', '/positions') as List;
+        final isPosition =
+            positions.any((x) => (x as Map)['id']?.toString() == id);
+        final body = {
+          'takeProfit': params['p_take_profit'],
+          'stopLoss': params['p_stop_loss'],
+        };
+        if (isPosition) {
+          await _request('PATCH', '/positions/$id', body: body);
+        } else {
+          await _request('PATCH', '/orders/$id', body: body);
+        }
+        return {'success': true};
+
+      case 'mark_ticket_messages_read':
+        final ticketId = params['p_ticket_id']?.toString() ?? '';
+        return _request('POST', '/tickets/$ticketId/messages/read', body: const {});
+
+      default:
+        throw PostgrestException('Unsupported RPC: $function');
+    }
+  }
+
+  bool _isLiquidated(dynamic status) =>
+      status?.toString().toLowerCase() == 'liquidated';
+
+  String? _rejectReason(String message) {
+    final text = message.toLowerCase();
+    if (text.contains('insufficient_margin')) return 'insufficient_margin';
+    if (text.contains('insufficient_commission')) return 'insufficient_commission';
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> _loadOrders() async {
+    final results = await Future.wait([
+      _request('GET', '/orders'),
+      _request('GET', '/positions'),
+      _request('GET', '/history', query: {'limit': '500'}),
+    ]);
+    final pending = results[0] as List? ?? const [];
+    final positions = results[1] as List? ?? const [];
+    final history = results[2] as List? ?? const [];
+    return [
+      for (final item in positions)
+        _positionAsOrder((item as Map).cast<String, dynamic>()),
+      for (final item in pending)
+        _pendingOrderAsOrder((item as Map).cast<String, dynamic>()),
+      for (final item in history)
+        _closedTradeAsOrder((item as Map).cast<String, dynamic>()),
+    ];
+  }
+
+  Map<String, dynamic> _positionAsOrder(Map<String, dynamic> item) => {
+        'id': item['id'],
+        'user_id': auth.currentUser?.id ?? '',
+        'symbol': item['symbol'],
+        'side': item['side'],
+        'order_type': 'market',
+        'size': item['volume'],
+        'entry_price': item['openPrice'],
+        'pending_price': null,
+        'closed_price': null,
+        'take_profit': item['takeProfit'],
+        'stop_loss': item['stopLoss'],
+        'status': 'open',
+        'pnl': item['profit'],
+        'commission': item['commissionRemaining'] ?? 0,
+        'leverage': item['leverage'] ?? 300,
+        'margin': item['margin'] ?? 0,
+        'created_at': item['openTime'],
+        'closed_at': null,
+      };
+
+  Map<String, dynamic> _pendingOrderAsOrder(Map<String, dynamic> item) => {
+        'id': item['id'],
+        'user_id': auth.currentUser?.id ?? '',
+        'symbol': item['symbol'],
+        'side': item['side'],
+        'order_type': item['type'],
+        'size': item['volume'],
+        'entry_price': null,
+        'pending_price': item['price'],
+        'closed_price': null,
+        'take_profit': item['takeProfit'],
+        'stop_loss': item['stopLoss'],
+        'status': 'pending',
+        'pnl': null,
+        'commission': item['estimatedCommission'] ?? 0,
+        'leverage': 300,
+        'margin': item['margin'] ?? 0,
+        'created_at': item['createdAt'],
+        'closed_at': null,
+      };
+
+  Map<String, dynamic> _closedTradeAsOrder(Map<String, dynamic> item) => {
+        'id': item['id'],
+        'user_id': auth.currentUser?.id ?? '',
+        'symbol': item['symbol'],
+        'side': item['side'],
+        'order_type': 'market',
+        'size': item['volume'],
+        'entry_price': item['openPrice'],
+        'pending_price': null,
+        'closed_price': item['closePrice'],
+        'take_profit': null,
+        'stop_loss': null,
+        'status': 'closed',
+        'pnl': item['profit'],
+        'commission': item['commission'] ?? 0,
+        'leverage': 300,
+        'margin': 0,
+        'created_at': item['closeTime'],
+        'closed_at': item['closeTime'],
+      };
+
+  Future<dynamic> _executeQuery(RunflareQueryBuilder query) async {
+    switch (query.table) {
+      case 'profiles':
+        if (query.action == _QueryAction.select) {
+          final row = await _request('GET', '/profile');
+          final result = _applyFilters([_mapOf(row)], query);
+          return query.singleRow ? _single(result) : result;
+        }
+        if (query.action == _QueryAction.update) {
+          final updated = await _request(
+            'PATCH',
+            '/profile',
+            body: _profileUpdateBody(query.values),
+          );
+          return query.selectAfterWrite ? updated : null;
+        }
+        break;
+
+      case 'instruments':
+        final raw = await _request('GET', '/instruments') as List? ?? const [];
+        final rows = raw.map((item) {
+          final map = (item as Map).cast<String, dynamic>();
+          return {
+            'symbol': map['symbol'],
+            'contract_size': map['contractSize'],
+            'min_size': map['minVolume'],
+            'max_size': map['maxVolume'],
+            'step_size': map['volumeStep'],
+          };
+        }).toList();
+        return _finishRows(rows, query);
+
+      case 'wallets':
+        final data = (await _request('GET', '/wallets') as Map)
+            .cast<String, dynamic>();
+        return _finishRows(
+          (data['wallets'] as List? ?? const [])
+              .map((x) => (x as Map).cast<String, dynamic>())
+              .toList(),
+          query,
+        );
+
+      case 'transactions':
+        if (query.action == _QueryAction.insert) {
+          await _insertTransaction(query.values);
+          return null;
+        }
+        final data = (await _request('GET', '/transactions') as Map)
+            .cast<String, dynamic>();
+        final rows = (data['transactions'] as List? ?? const [])
+            .map((x) => _transactionAsSupabase(
+                  (x as Map).cast<String, dynamic>(),
+                ))
+            .toList();
+        return _finishRows(rows, query);
+
+      case 'tickets':
+        if (query.action == _QueryAction.select) {
+          final data = (await _request('GET', '/tickets') as Map)
+              .cast<String, dynamic>();
+          final tickets = (data['tickets'] as List? ?? const [])
+              .map((x) => (x as Map).cast<String, dynamic>())
+              .toList();
+          final rows = <Map<String, dynamic>>[];
+          for (final ticket in tickets) {
+            final messages = await _loadTicketMessages(ticket['id'].toString());
+            rows.add({
+              ..._ticketAsSupabase(ticket),
+              'ticket_messages': messages,
+            });
+          }
+          return _finishRows(rows, query);
+        }
+        break;
+
+      case 'ticket_messages':
+        if (query.action == _QueryAction.insert) {
+          final ticketId = query.values['ticket_id']?.toString() ?? '';
+          final message = query.values['message']?.toString() ?? '';
+          await _request(
+            'POST',
+            '/tickets/$ticketId/messages',
+            body: {'message': message},
+          );
+          return null;
+        }
+        if (query.action == _QueryAction.select) {
+          final ticketId = query.filterValue('ticket_id')?.toString();
+          List<Map<String, dynamic>> rows;
+          if (ticketId != null && ticketId.isNotEmpty) {
+            rows = await _loadTicketMessages(ticketId);
+          } else {
+            final ticketData = (await _request('GET', '/tickets') as Map)
+                .cast<String, dynamic>();
+            rows = [];
+            for (final ticket in ticketData['tickets'] as List? ?? const []) {
+              rows.addAll(
+                await _loadTicketMessages((ticket as Map)['id'].toString()),
+              );
+            }
+          }
+          return _finishRows(rows, query);
+        }
+        break;
+    }
+    throw PostgrestException(
+      'Unsupported data operation: \${query.action.name} on \${query.table}',
+    );
+  }
+
+  Map<String, dynamic> _profileUpdateBody(Map<String, dynamic> values) {
+    if (values.containsKey('full_name')) {
+      return {'full_name': values['full_name']};
+    }
+    throw const PostgrestException('Unsupported profile fields.');
+  }
+
+  Future<void> _insertTransaction(Map<String, dynamic> values) async {
+    final type = values['type']?.toString();
+    final currency = values['currency']?.toString().toUpperCase();
+    final network = values['network']?.toString();
+    final walletsResponse = (await _request('GET', '/wallets') as Map)
+        .cast<String, dynamic>();
+    final wallets = (walletsResponse['wallets'] as List? ?? const [])
+        .map((x) => (x as Map).cast<String, dynamic>());
+    final wallet = wallets.firstWhere(
+      (w) =>
+          w['currency']?.toString().toUpperCase() == currency &&
+          w['network']?.toString() == network,
+      orElse: () => throw const PostgrestException(
+        'No active wallet matches the selected currency and network.',
+      ),
+    );
+    final isDeposit = type == 'deposit';
+    await _request(
+      'POST',
+      isDeposit ? '/transactions/deposit' : '/transactions/withdrawal',
+      body: {
+        'wallet_id': wallet['id'],
+        'amount': values['amount']?.toString(),
+        if (!isDeposit)
+          'destination_address': values['destination_address'],
+      },
+    );
+  }
+
+  Map<String, dynamic> _transactionAsSupabase(Map<String, dynamic> item) => {
+        'id': item['id'],
+        'user_id': item['userId'],
+        'type': item['type'] == 'withdrawal' ? 'withdraw' : item['type'],
+        'amount': item['amount'],
+        'currency': item['walletCurrency'],
+        'network': item['walletNetwork'],
+        'status': item['status'],
+        'destination_address': item['destinationAddress'],
+        'deposit_wallet_address': item['walletAddress'],
+        'tx_hash': item['txHash'],
+        'description': item['walletName'],
+        'admin_note': null,
+        'created_at': item['createdAt'],
+        'updated_at': item['updatedAt'],
+        'balance_at_request': null,
+      };
+
+  Map<String, dynamic> _ticketAsSupabase(Map<String, dynamic> item) => {
+        'id': item['id'],
+        'user_id': item['userId'],
+        'user_email': item['userEmail'],
+        'subject': item['subject'],
+        'category': item['category'],
+        'status': item['status'],
+        'priority': item['priority'],
+        'created_at': item['createdAt'],
+        'updated_at': item['updatedAt'],
+        'closed_at': item['closedAt'],
+        'closed_by': item['closedBy'],
+      };
+
+  Future<List<Map<String, dynamic>>> _loadTicketMessages(String ticketId) async {
+    final data = (await _request('GET', '/tickets/$ticketId/messages') as Map)
+        .cast<String, dynamic>();
+    return (data['messages'] as List? ?? const [])
+        .map((x) => _ticketMessageAsSupabase(
+              (x as Map).cast<String, dynamic>(),
+            ))
+        .toList();
+  }
+
+  Map<String, dynamic> _ticketMessageAsSupabase(
+    Map<String, dynamic> item,
+  ) =>
+      {
+        'id': item['id'],
+        'ticket_id': item['ticketId'],
+        'sender_id': item['senderId'],
+        'sender_role': item['senderRole'],
+        'message': item['message'],
+        'created_at': item['createdAt'],
+        'read_at': item['readAt'],
+      };
+
+  dynamic _finishRows(List<Map<String, dynamic>> rows, RunflareQueryBuilder query) {
+    final filtered = _applyFilters(rows, query);
+    if (query.orders.isNotEmpty) {
+      for (final order in query.orders.reversed) {
+        filtered.sort((a, b) {
+          final left = a[order.column];
+          final right = b[order.column];
+          final compare = _compareValues(left, right);
+          return order.ascending ? compare : -compare;
+        });
+      }
+    }
+    return query.singleRow ? _single(filtered) : filtered;
+  }
+
+  List<Map<String, dynamic>> _applyFilters(
+    List<Map<String, dynamic>> rows,
+    RunflareQueryBuilder query,
+  ) {
+    return rows.where((row) {
+      for (final filter in query.filters) {
+        final actual = row[filter.column];
+        if (filter.isNullCheck) {
+          if (actual != null) return false;
+        } else if (actual != filter.value) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+  }
+
+  int _compareValues(dynamic a, dynamic b) {
+    if (a == null && b == null) return 0;
+    if (a == null) return -1;
+    if (b == null) return 1;
+    final leftDate = DateTime.tryParse(a.toString());
+    final rightDate = DateTime.tryParse(b.toString());
+    if (leftDate != null && rightDate != null) return leftDate.compareTo(rightDate);
+    if (a is num && b is num) return a.compareTo(b);
+    return a.toString().compareTo(b.toString());
+  }
+
+  Map<String, dynamic> _mapOf(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return value.cast<String, dynamic>();
+    throw const PostgrestException('The API returned an invalid object.');
+  }
+
+  dynamic _single(List<Map<String, dynamic>> rows) {
+    if (rows.isEmpty) throw const PostgrestException('No rows returned.');
+    if (rows.length > 1) throw const PostgrestException('Multiple rows returned.');
+    return rows.single;
+  }
+
+  Future<List<Map<String, dynamic>>> _snapshot(String table, PostgresChangeFilter? filter) async {
+    switch (table) {
+      case 'orders':
+        var rows = await _loadOrders();
+        if (filter != null) {
+          rows = rows.where((r) => r[filter.column]?.toString() == filter.value.toString()).toList();
+        }
+        return rows;
+      case 'profiles':
+        final row = _mapOf(await _request('GET', '/profile'));
+        return [row];
+      case 'ticket_messages':
+        if (filter?.column == 'ticket_id') {
+          return _loadTicketMessages(filter!.value.toString());
+        }
+        final data = (await _request('GET', '/tickets') as Map).cast<String, dynamic>();
+        final rows = <Map<String, dynamic>>[];
+        for (final t in data['tickets'] as List? ?? const []) {
+          rows.addAll(await _loadTicketMessages((t as Map)['id'].toString()));
+        }
+        return rows;
+      default:
+        return const [];
+    }
+  }
+
+  Future<void> close() async {
+    for (final channel in _channels.toList()) {
+      await channel.unsubscribe();
+    }
+    _http.close();
+    await auth.dispose();
+  }
+}
+
+class RunflareAuth {
+  RunflareAuth(this._client);
+
+  final RunflareClient _client;
+  final StreamController<AuthState> _controller =
+      StreamController<AuthState>.broadcast();
+
+  Session? get currentSession => _client._session;
+  RunflareUser? get currentUser => _client._session?.user;
+  Stream<AuthState> get onAuthStateChange => _controller.stream;
+
+  void emit(AuthChangeEvent event) {
+    if (!_controller.isClosed) {
+      _controller.add(AuthState(event, currentSession));
+    }
+  }
+
+  Future<AuthResponse> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final data = await _client._request(
+        'POST',
+        '/auth/login',
+        authenticated: false,
+        body: {'email': email, 'password': password},
+      );
+      final session = Session.fromJson(_client._mapOf(data));
+      await _client._setSession(session, AuthChangeEvent.signedIn);
+      return AuthResponse(session: session, user: session.user);
+    } on PostgrestException catch (e) {
+      throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
+    }
+  }
+
+  Future<AuthResponse> signUp({
+    required String email,
+    required String password,
+    Map<String, dynamic>? data,
+  }) async {
+    try {
+      final dataResponse = await _client._request(
+        'POST',
+        '/auth/register',
+        authenticated: false,
+        body: {
+          'email': email,
+          'password': password,
+          'fullName': data?['full_name']?.toString() ?? '',
+        },
+      );
+      final session = Session.fromJson(_client._mapOf(dataResponse));
+      await _client._setSession(session, AuthChangeEvent.signedIn);
+      return AuthResponse(session: session, user: session.user);
+    } on PostgrestException catch (e) {
+      throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
+    }
+  }
+
+  Future<AuthResponse?> refreshSession({bool emitEvent = false}) async {
+    final current = _client._session;
+    if (current == null || current.refreshToken.isEmpty) {
+      await _client._clearSession();
+      return null;
+    }
+    try {
+      final response = await _client._request(
+        'POST',
+        '/auth/refresh',
+        authenticated: false,
+        retryUnauthorized: false,
+        body: {'refreshToken': current.refreshToken},
+      );
+      final session = Session.fromJson(_client._mapOf(response));
+      await _client._setSession(
+        session,
+        emitEvent ? AuthChangeEvent.tokenRefreshed : AuthChangeEvent.initialSession,
+      );
+      return AuthResponse(session: session, user: session.user);
+    } on PostgrestException {
+      await _client._clearSession();
+      if (emitEvent) emit(AuthChangeEvent.signedOut);
+      return null;
+    }
+  }
+
+  Future<void> signOut() async {
+    final current = _client._session;
+    if (current != null) {
+      try {
+        await _client._request(
+          'POST',
+          '/auth/logout',
+          authenticated: false,
+          body: {'refreshToken': current.refreshToken},
+        );
+      } catch (_) {
+        // Local sign-out must still succeed when the service is unreachable.
+      }
+    }
+    await _client._setSession(null, AuthChangeEvent.signedOut);
+  }
+
+  Future<AuthResponse> updateUser(UserAttributes attributes) async {
+    final name = attributes.data?['full_name']?.toString();
+    if (name == null || name.trim().isEmpty) {
+      throw const AuthException('invalid_full_name');
+    }
+    try {
+      final result = await _client._request(
+        'PATCH',
+        '/profile',
+        body: {'full_name': name.trim()},
+      );
+      final profile = _client._mapOf(result);
+      final current = _client._session;
+      if (current == null) throw const AuthException('unauthorized');
+      final updatedUser = current.user.copyWith(
+        fullName: profile['full_name']?.toString() ?? name.trim(),
+      );
+      final updated = current.copyWith(user: updatedUser);
+      await _client._setSession(updated, AuthChangeEvent.userUpdated);
+      return AuthResponse(session: updated, user: updatedUser);
+    } on PostgrestException catch (e) {
+      throw AuthException(e.message, statusCode: e.statusCode, code: e.code);
+    }
+  }
+
+  Future<void> dispose() async {
+    await _controller.close();
+  }
+}
+
+class RunflareQueryBuilder implements Future<dynamic> {
+  RunflareQueryBuilder(this._client, this.table);
+
+  final RunflareClient _client;
+  final String table;
+  _QueryAction action = _QueryAction.select;
+  String? columns;
+  final Map<String, dynamic> values = {};
+  final List<_QueryFilter> filters = [];
+  final List<_QueryOrder> orders = [];
+  bool singleRow = false;
+  bool selectAfterWrite = false;
+
+  RunflareQueryBuilder select([String? columns]) {
+    this.columns = columns;
+    if (action != _QueryAction.select) selectAfterWrite = true;
+    return this;
+  }
+
+  RunflareQueryBuilder eq(String column, dynamic value) {
+    filters.add(_QueryFilter(column, value, false));
+    return this;
+  }
+
+  RunflareQueryBuilder isFilter(String column, dynamic value) {
+    filters.add(_QueryFilter(column, value, value == null));
+    return this;
+  }
+
+  RunflareQueryBuilder order(String column, {bool ascending = true}) {
+    orders.add(_QueryOrder(column, ascending));
+    return this;
+  }
+
+  RunflareQueryBuilder single() {
+    singleRow = true;
+    return this;
+  }
+
+  RunflareQueryBuilder insert(Map<String, dynamic> values) {
+    action = _QueryAction.insert;
+    this.values
+      ..clear()
+      ..addAll(values);
+    return this;
+  }
+
+  RunflareQueryBuilder update(Map<String, dynamic> values) {
+    action = _QueryAction.update;
+    this.values
+      ..clear()
+      ..addAll(values);
+    return this;
+  }
+
+  RunflareQueryBuilder delete() {
+    action = _QueryAction.delete;
+    return this;
+  }
+
+  dynamic filterValue(String column) {
+    for (final filter in filters) {
+      if (filter.column == column) return filter.value;
+    }
+    return null;
+  }
+
+  @override
+  Future<dynamic> asFuture() => _client._executeQuery(this);
+
+  @override
+  Stream<dynamic> asStream() => asFuture().asStream();
+
+  @override
+  Future<dynamic> catchError(
+    Function onError, {
+    bool Function(Object error)? test,
+  }) =>
+      asFuture().catchError(onError, test: test);
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(dynamic value) onValue, {
+    Function? onError,
+  }) =>
+      asFuture().then<R>(onValue, onError: onError);
+
+  @override
+  Future<dynamic> timeout(
+    Duration timeLimit, {
+    Future<dynamic> Function()? onTimeout,
+  }) =>
+      asFuture().timeout(timeLimit, onTimeout: onTimeout);
+
+  @override
+  Future<dynamic> whenComplete(FutureOr<void> Function() action) =>
+      asFuture().whenComplete(action);
+}
+
+enum _QueryAction { select, insert, update, delete }
+
+extension on _QueryAction {
+  String get name => switch (this) {
+        _QueryAction.select => 'select',
+        _QueryAction.insert => 'insert',
+        _QueryAction.update => 'update',
+        _QueryAction.delete => 'delete',
+      };
+}
+
+class _QueryFilter {
+  const _QueryFilter(this.column, this.value, this.isNullCheck);
+  final String column;
+  final dynamic value;
+  final bool isNullCheck;
+}
+
+class _QueryOrder {
+  const _QueryOrder(this.column, this.ascending);
+  final String column;
+  final bool ascending;
+}
+
+class RunflareRealtimeChannel {
+  RunflareRealtimeChannel(this._client, this.name);
+
+  final RunflareClient _client;
+  final String name;
+  final List<_RealtimeSubscription> _subscriptions = [];
+  Timer? _timer;
+  bool _polling = false;
+  bool _started = false;
+
+  RunflareRealtimeChannel onPostgresChanges({
+    required PostgresChangeEvent event,
+    required String schema,
+    required String table,
+    PostgresChangeFilter? filter,
+    required PostgresChangeCallback callback,
+  }) {
+    _subscriptions.add(
+      _RealtimeSubscription(
+        event: event,
+        table: table,
+        filter: filter,
+        callback: callback,
+      ),
+    );
+    return this;
+  }
+
+  RunflareRealtimeChannel subscribe() {
+    if (_started) return this;
+    _started = true;
+    unawaited(_poll(initial: true));
+    _timer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_poll()),
+    );
+    return this;
+  }
+
+  Future<void> _poll({bool initial = false}) async {
+    if (_polling || _subscriptions.isEmpty) return;
+    _polling = true;
+    try {
+      for (final subscription in _subscriptions) {
+        final rows = await _client._snapshot(
+          subscription.table,
+          subscription.filter,
+        );
+        final current = <String, Map<String, dynamic>>{
+          for (final row in rows)
+            if (row['id'] != null) row['id'].toString(): row,
+        };
+        if (!subscription.hasSnapshot || initial) {
+          subscription.snapshot = current;
+          subscription.hasSnapshot = true;
+          continue;
+        }
+        for (final entry in current.entries) {
+          final previous = subscription.snapshot[entry.key];
+          if (previous == null) {
+            if (subscription.event == PostgresChangeEvent.all ||
+                subscription.event == PostgresChangeEvent.insert) {
+              subscription.callback(
+                PostgresChangePayload(
+                  newRecord: entry.value,
+                  oldRecord: const {},
+                ),
+              );
+            }
+          } else if (!_sameRecord(previous, entry.value)) {
+            if (subscription.event == PostgresChangeEvent.all ||
+                subscription.event == PostgresChangeEvent.update) {
+              subscription.callback(
+                PostgresChangePayload(
+                  newRecord: entry.value,
+                  oldRecord: previous,
+                ),
+              );
+            }
+          }
+        }
+        for (final entry in subscription.snapshot.entries) {
+          if (!current.containsKey(entry.key) &&
+              (subscription.event == PostgresChangeEvent.all ||
+                  subscription.event == PostgresChangeEvent.delete)) {
+            subscription.callback(
+              PostgresChangePayload(
+                newRecord: const {},
+                oldRecord: entry.value,
+              ),
+            );
+          }
+        }
+        subscription.snapshot = current;
+      }
+    } catch (_) {
+      // The next polling cycle retries. Manual refresh remains available.
+    } finally {
+      _polling = false;
+    }
+  }
+
+  bool _sameRecord(Map<String, dynamic> a, Map<String, dynamic> b) =>
+      jsonEncode(a) == jsonEncode(b);
+
+  Future<void> unsubscribe() async {
+    _timer?.cancel();
+    _timer = null;
+    _subscriptions.clear();
+    _started = false;
+  }
+}
+
+typedef RealtimeChannel = RunflareRealtimeChannel;
+
+/// Backwards-compatible name used by the existing data layer. Every operation
+/// is sent to the Runflare HTTP API; this is not a Supabase client.
+final RunflareClient supabase = RunflareClient.instance;
