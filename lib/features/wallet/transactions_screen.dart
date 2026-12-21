@@ -50,7 +50,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = friendlySupabaseError(
+        _error = friendlyApiError(
           e,
           fallback: 'Failed to load transactions',
         );
