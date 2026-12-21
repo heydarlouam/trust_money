@@ -1,5 +1,4 @@
 import 'package:trust_money/core/helpers.dart';
-import 'package:trust_money/core/supabase_client.dart';
 
 // ============================================================
 // Models
@@ -202,7 +201,7 @@ class TicketModel {
 // ============================================================
 
 Future<List<WalletModel>> fetchActiveWallets() async {
-  final res = await supabase
+  final res = await runflare
       .from('wallets')
       .select()
       .eq('is_active', true)
@@ -214,9 +213,9 @@ Future<List<WalletModel>> fetchActiveWallets() async {
 }
 
 Future<List<TransactionModel>> fetchTransactions() async {
-  final user = supabase.auth.currentUser;
+  final user = runflare.auth.currentUser;
   if (user == null) return const [];
-  final res = await supabase
+  final res = await runflare
       .from('transactions')
       .select()
       .eq('user_id', user.id)
@@ -234,7 +233,7 @@ Future<void> insertTransaction({
   required String network,
   String? destinationAddress,
 }) async {
-  final user = supabase.auth.currentUser;
+  final user = runflare.auth.currentUser;
   if (user == null) throw StateError('Not signed in');
   final payload = <String, dynamic>{
     'user_id': user.id,
@@ -248,13 +247,13 @@ Future<void> insertTransaction({
     if (destinationAddress != null && destinationAddress.isNotEmpty)
       'destination_address': destinationAddress,
   };
-  await supabase.from('transactions').insert(payload);
+  await runflare.from('transactions').insert(payload);
 }
 
 Future<List<TicketModel>> fetchTickets() async {
-  final user = supabase.auth.currentUser;
+  final user = runflare.auth.currentUser;
   if (user == null) return const [];
-  final res = await supabase
+  final res = await runflare
       .from('tickets')
       .select(
         '*, ticket_messages(id, sender_id, sender_role, message, created_at)',
@@ -279,8 +278,8 @@ Future<String> createTicket({
   required String category,
   required String message,
 }) async {
-  if (supabase.auth.currentUser == null) throw StateError('Not signed in');
-  final res = await supabase
+  if (runflare.auth.currentUser == null) throw StateError('Not signed in');
+  final res = await runflare
       .from('tickets')
       .insert({
         'subject': subject,
@@ -293,7 +292,7 @@ Future<String> createTicket({
 }
 
 Future<List<TicketMessageModel>> fetchTicketMessages(String ticketId) async {
-  final res = await supabase
+  final res = await runflare
       .from('ticket_messages')
       .select()
       .eq('ticket_id', ticketId)
@@ -307,7 +306,7 @@ Future<List<TicketMessageModel>> fetchTicketMessages(String ticketId) async {
 
 Future<void> insertTicketMessage(String ticketId, String message) async {
   // sender_id / sender_role are set by the database trigger.
-  await supabase.from('ticket_messages').insert({
+  await runflare.from('ticket_messages').insert({
     'ticket_id': ticketId,
     'message': message,
   });
@@ -318,7 +317,7 @@ Future<void> insertTicketMessage(String ticketId, String message) async {
 /// Only `id`/`ticket_id` are fetched (never full messages) and RLS scopes the
 /// rows to the tickets the current user is allowed to see.
 Future<({int total, Map<String, int> perTicket})> fetchUnreadCounts() async {
-  final res = await supabase
+  final res = await runflare
       .from('ticket_messages')
       .select('id, ticket_id')
       .eq('sender_role', 'admin')
@@ -339,7 +338,7 @@ Future<({int total, Map<String, int> perTicket})> fetchUnreadCounts() async {
 /// Marks all *incoming* unread messages of [ticketId] as read, depending on
 /// the caller's role (the RPC decides based on the authenticated user).
 Future<void> markTicketMessagesRead(String ticketId) async {
-  await supabase.rpc(
+  await runflare.rpc(
     'mark_ticket_messages_read',
     params: {'p_ticket_id': ticketId},
   );
