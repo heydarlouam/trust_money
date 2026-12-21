@@ -582,6 +582,20 @@ class RunflareClient {
         return _finishRows(rows, query);
 
       case 'tickets':
+        if (query.action == _QueryAction.insert) {
+          final result = _mapOf(await _request(
+            'POST',
+            '/tickets',
+            body: {
+              'subject': query.values['subject'],
+              'category': query.values['category'],
+              'message': query.values['message'],
+            },
+          ));
+          final row = _ticketAsSupabase(result);
+          if (!query.selectAfterWrite) return null;
+          return query.singleRow ? {'id': row['id']} : [row];
+        }
         if (query.action == _QueryAction.select) {
           final data = (await _request('GET', '/tickets') as Map)
               .cast<String, dynamic>();
@@ -1040,7 +1054,7 @@ class RunflareQueryBuilder implements Future<dynamic> {
   @override
   Future<dynamic> timeout(
     Duration timeLimit, {
-    Future<dynamic> Function()? onTimeout,
+    FutureOr<dynamic> Function()? onTimeout,
   }) =>
       asFuture().timeout(timeLimit, onTimeout: onTimeout);
 
