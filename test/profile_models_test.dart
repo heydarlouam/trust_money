@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trust_money/core/helpers.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/features/profile/profile_models.dart';
 
@@ -47,44 +47,44 @@ void main() {
     });
   });
 
-  group('friendlySupabaseError', () {
+  group('friendlyApiError', () {
     test('returns PostgrestException message verbatim', () {
-      final e = PostgrestException(
+      final e = RunflareApiException(
         message: 'duplicate key value violates unique constraint',
         code: '23505',
       );
-      expect(friendlySupabaseError(e), e.message);
+      expect(friendlyApiError(e), e.message);
     });
 
     test('maps expired session', () {
       expect(
-        friendlySupabaseError(Exception('JWT expired')),
+        friendlyApiError(Exception('JWT expired')),
         'Your session has expired. Please sign in again.',
       );
       expect(
-        friendlySupabaseError(Exception('Not authenticated')),
+        friendlyApiError(Exception('Not authenticated')),
         'Your session has expired. Please sign in again.',
       );
     });
 
     test('maps permission denied', () {
       expect(
-        friendlySupabaseError(Exception('permission denied for table')),
+        friendlyApiError(Exception('permission denied for table')),
         'You do not have permission to perform this action.',
       );
     });
 
     test('maps network errors', () {
       expect(
-        friendlySupabaseError(Exception('ClientException: Connection closed')),
+        friendlyApiError(Exception('ClientException: Connection closed')),
         'Network error. Please check your connection and try again.',
       );
     });
 
     test('falls back with a period', () {
-      expect(friendlySupabaseError(Exception('boom')), 'Something went wrong.');
+      expect(friendlyApiError(Exception('boom')), 'Something went wrong.');
       expect(
-        friendlySupabaseError(Exception('boom'), fallback: 'Try again'),
+        friendlyApiError(Exception('boom'), fallback: 'Try again'),
         'Try again.',
       );
     });
