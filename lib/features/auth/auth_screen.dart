@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:trust_money/core/runflare_client.dart';
 
-import 'package:trust_money/core/supabase_client.dart';
 import 'package:trust_money/features/profile/profile_page.dart';
 
 class AuthGate extends StatelessWidget {
@@ -10,9 +9,9 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<AuthState>(
-      stream: supabase.auth.onAuthStateChange,
+      stream: runflare.auth.onAuthStateChange,
       builder: (context, snapshot) {
-        final session = snapshot.data?.session ?? supabase.auth.currentSession;
+        final session = snapshot.data?.session ?? runflare.auth.currentSession;
         if (session == null) return const AuthPage();
         return const ProfilePage();
       },
@@ -59,7 +58,7 @@ class _AuthPageState extends State<AuthPage> {
     final fullName = _fullNameController.text.trim();
 
     try {
-      final allowed = await supabase.rpc(
+      final allowed = await runflare.rpc(
         'check_and_increment_rate_limit',
         params: {
           'p_identifier': email,
@@ -81,12 +80,12 @@ class _AuthPageState extends State<AuthPage> {
 
     try {
       if (_isLogin) {
-        await supabase.auth.signInWithPassword(
+        await runflare.auth.signInWithPassword(
           email: email,
           password: password,
         );
       } else {
-        await supabase.auth.signUp(
+        await runflare.auth.signUp(
           email: email,
           password: password,
           data: {'full_name': fullName},
