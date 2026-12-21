@@ -333,16 +333,31 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Column(
-                children: [
-                  for (final asset in kAssets)
-                    if (bySymbol.containsKey(asset.symbol))
-                      _symbolCard(asset, bySymbol[asset.symbol]!,
-                        selected: _symbolFilter == asset.symbol,
-                        onTap: () => setState(() {
-                          _symbolFilter = _symbolFilter == asset.symbol ? null : asset.symbol;
-                        })),
-                ],
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final itemWidth = (constraints.maxWidth - 8) / 2;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final asset in kAssets)
+                        if (bySymbol.containsKey(asset.symbol))
+                          SizedBox(
+                            width: itemWidth,
+                            child: _symbolCard(
+                              asset,
+                              bySymbol[asset.symbol]!,
+                              selected: _symbolFilter == asset.symbol,
+                              onTap: () => setState(() {
+                                _symbolFilter = _symbolFilter == asset.symbol
+                                    ? null
+                                    : asset.symbol;
+                              }),
+                            ),
+                          ),
+                    ],
+                  );
+                },
               ),
             ),
           ],
@@ -387,13 +402,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget _symbolCard(Asset asset, double pnl,
       {required bool selected, required VoidCallback onTap}) {
     final color = pnl >= 0 ? const Color(0xFF26A69A) : const Color(0xFFEF5350);
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
+    return InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          width: 174,
+          width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: selected ? Theme.of(context).colorScheme.primary.withValues(alpha: .14) : kCardColor,
