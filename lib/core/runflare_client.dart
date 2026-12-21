@@ -630,7 +630,20 @@ class RunflareClient {
     return null;
   }
 
-  Future<List<Map<String, dynamic>>> _loadOrders() async {
+  Future<List<Map<String, dynamic>>>? _ordersLoadInFlight;
+
+  Future<List<Map<String, dynamic>>> _loadOrders() {
+    final active = _ordersLoadInFlight;
+    if (active != null) return active;
+    late final Future<List<Map<String, dynamic>>> request;
+    request = _loadOrdersFromApi().whenComplete(() {
+      if (identical(_ordersLoadInFlight, request)) _ordersLoadInFlight = null;
+    });
+    _ordersLoadInFlight = request;
+    return request;
+  }
+
+  Future<List<Map<String, dynamic>>> _loadOrdersFromApi() async {
     final results = await Future.wait([
       _request('GET', '/orders'),
       _request('GET', '/positions'),
