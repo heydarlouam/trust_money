@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:trust_money/core/runflare_client.dart';
 
 import 'package:trust_money/features/profile/profile_models.dart';
-import 'package:trust_money/core/supabase_client.dart';
 
 /// App-wide unread ticket-message state.
 ///
@@ -60,7 +59,7 @@ class UnreadController extends ChangeNotifier {
 
   void _subscribe() {
     try {
-      final channel = supabase.channel('unread-ticket-messages');
+      final channel = runflare.channel('unread-ticket-messages');
       channel.onPostgresChanges(
         event: PostgresChangeEvent.insert,
         schema: 'public',
