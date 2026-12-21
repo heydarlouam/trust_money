@@ -554,6 +554,7 @@ class _TradingScreenState extends State<TradingScreen> {
     _noMoreHistory = false;
     _pushAll();
     _chart.timeScale().scrollToRealTime();
+    await _ensureHistoryCandlesLoaded();
     _renderOrdersOnChart();
     setState(() => _loading = false);
   }
@@ -682,7 +683,7 @@ class _TradingScreenState extends State<TradingScreen> {
     if (history.isEmpty) return;
     final oldestEntry = history
         .map((o) => o.createdAt!.toUtc().millisecondsSinceEpoch ~/ 1000)
-        .reduce(math.min);
+        .reduce((a, b) => a < b ? a : b);
     if (oldestEntry >= _bars.first.time.toInt()) return;
 
     final key = '$symbol|$_intervalLabel';
