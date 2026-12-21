@@ -212,12 +212,12 @@ class _TradingScreenState extends State<TradingScreen> {
     _profileChannel?.unsubscribe();
     _profileChannel = runflare
         .channel('profile-balance-${user.id}')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.update,
+        .onTableChanges(
+          event: RealtimeEvent.update,
           schema: 'public',
           table: 'profiles',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
+          filter: RealtimeFilter(
+            type: RealtimeFilterType.eq,
             column: 'id',
             value: user.id,
           ),
@@ -335,7 +335,7 @@ class _TradingScreenState extends State<TradingScreen> {
       dynamic res;
       try {
         res = await runflare.rpc('place_order', params: params);
-      } on PostgrestException catch (e) {
+      } on RunflareApiException catch (e) {
         // Market prices come from the Python engine; if none are ready yet,
         // wait briefly and retry once (idempotent via client_request_id).
         // SQL raises 'Missing, invalid or stale quote for <symbol>'; older
