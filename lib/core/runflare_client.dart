@@ -359,7 +359,7 @@ class RunflareClient {
       // Browser fetch/CORS/network failures do not expose an HTTP response.
       // Never log Authorization headers or request bodies.
       debugPrint('[Runflare][REQUEST FAILED] $method $uri | ${e.message}');
-      throw RunflareApiException('Could not connect to Runflare API: ${e.message}');
+      throw RunflareApiException('Could not connect to the server: ${e.message}');
     }
 
     if (response.statusCode == 401 &&
