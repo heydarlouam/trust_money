@@ -381,7 +381,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
         ],
       ),
-    );
+    ));
   }
 
   Widget _symbolCard(Asset asset, double pnl,
