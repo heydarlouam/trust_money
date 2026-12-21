@@ -8,8 +8,8 @@ import 'package:http/http.dart' as http;
 /// Set RUNFLARE_API_URL at build time, e.g.
 /// --dart-define=RUNFLARE_API_URL=https://your-service.runflare.run
 const String runflareApiUrl = String.fromEnvironment(
-  'RUNFLARE_API_URL',
-  defaultValue: 'http://127.0.0.1:8000',
+  'https://trade.tmtrustmoney.com',
+  defaultValue: 'https://trade.tmtrustmoney.com',
 );
 
 class AuthException implements Exception {
