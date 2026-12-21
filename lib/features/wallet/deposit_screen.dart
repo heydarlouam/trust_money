@@ -119,8 +119,7 @@ class _DepositScreenState extends State<DepositScreen> {
       await insertTransaction(
         type: 'deposit',
         amount: amount,
-        currency: w.currency,
-        network: w.network,
+        walletId: w.id,
       );
       if (mounted) {
         showTopToast(
